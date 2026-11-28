@@ -7,6 +7,9 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../routing/route_paths.dart';
 import '../../../../shared/widgets/loading_widget.dart';
 import '../../../../shared/widgets/app_update_banner.dart';
+import '../../../../database/supabase_providers.dart';
+import '../../../alarms/data/alarm_settings_repository.dart';
+import '../../../alarms/services/reading_alarm_service.dart';
 import '../../../auth/presentation/notifiers/auth_notifier.dart';
 import '../notifiers/operator_dashboard_notifier.dart';
 
@@ -19,6 +22,25 @@ class OperatorDashboardScreen extends ConsumerStatefulWidget {
 
 class _OperatorDashboardScreenState extends ConsumerState<OperatorDashboardScreen> {
   DateTime? _lastBackPressTime;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncAlarms();
+    });
+  }
+
+  Future<void> _syncAlarms() async {
+    final user = ref.read(authNotifierProvider.notifier).currentUser;
+    if (user != null) {
+      await ref.read(readingAlarmServiceProvider).syncAndSchedule(
+        settingsRepo: ref.read(alarmSettingsRepositoryProvider),
+        readingsRepo: ref.read(supabaseReadingsRepoProvider),
+        currentUser: user,
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +79,10 @@ class _OperatorDashboardScreenState extends ConsumerState<OperatorDashboardScree
           ],
         ),
         body: RefreshIndicator(
-          onRefresh: () async => ref.invalidate(operatorDashboardStatsProvider),
+          onRefresh: () async {
+            ref.invalidate(operatorDashboardStatsProvider);
+            await _syncAlarms();
+          },
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.all(24),

@@ -212,6 +212,14 @@ class SupabaseReadingsRepository {
     return (data as List).length;
   }
 
+  Future<List<SupabaseReading>> getTodayReadings(int startMs) async {
+    final data = await supabase
+        .from(_table)
+        .select()
+        .gte('reading_date', startMs);
+    return (data as List).map((m) => SupabaseReading.fromMap(m as Map<String, dynamic>)).toList();
+  }
+
   Future<int> countTodayByType(int startMs, String type) async {
     final data = await supabase
         .from(_table)

@@ -24,6 +24,7 @@ abstract final class RoutePaths {
   static const String adminDeddustingReadings = '/admin/readings/dedusting';
   static const String adminWaterReadings = '/admin/readings/water';
   static const String adminAuditLogs = '/admin/audit-logs';
+  static const String adminAlarms = '/admin/alarms';
 
   // Operator routes
   static const String operatorDashboard = '/operator/dashboard';

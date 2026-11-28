@@ -9,6 +9,7 @@ import '../../../../shared/widgets/app_button.dart';
 import '../../../../shared/widgets/form_container.dart';
 import '../../../../shared/widgets/snackbar_helper.dart';
 import '../../../../core/utils/app_date_utils.dart';
+import '../../../../core/utils/reading_calculation_utils.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../auth/presentation/notifiers/auth_notifier.dart';
 import '../notifiers/operator_readings_notifier.dart';
@@ -21,6 +22,7 @@ import 'operator_reading_edit_screen.dart';
 import '../../../../database/repositories/supabase_readings_repository.dart';
 import '../../../dashboard/presentation/notifiers/operator_dashboard_notifier.dart';
 import '../../../dashboard/presentation/notifiers/admin_dashboard_notifier.dart';
+import '../../../alarms/services/reading_alarm_service.dart';
 
 /// Provider to load previous readings for all assigned devices in a specific category.
 final previousReadingsMapProvider = FutureProvider.autoDispose.family<Map<String, SupabaseReading>, String>((ref, category) async {
@@ -72,6 +74,61 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
   bool _isSubmitting = false;
   bool _isCrucibleSwitchover = false;
 
+  // Live Last Heat Anchor for SMS Furnaces
+  SupabaseReading? _lastHeatReading;
+  Map<String, double> _lastHeatValues = {};
+  DateTime? _lastHeatDateTime;
+  bool _isLoadingLastHeat = false;
+
+  Future<void> _loadLastHeatForDevice(String deviceId) async {
+    setState(() => _isLoadingLastHeat = true);
+    try {
+      final repo = ref.read(supabaseReadingsRepoProvider);
+      final lastHeat = await repo.getLastHeatReading(deviceId: deviceId);
+      if (lastHeat != null && mounted) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(lastHeat.readingDate, isUtc: true).toLocal();
+        final vals = ReadingCalculationUtils.parseValues(lastHeat.readingValues);
+        setState(() {
+          _lastHeatReading = lastHeat;
+          _lastHeatDateTime = dt;
+          _lastHeatValues = vals;
+          // Auto-suggest next heat number if empty
+          if (_heatNumberController.text.trim().isEmpty && lastHeat.heatNumber.isNotEmpty) {
+            final lastNum = int.tryParse(lastHeat.heatNumber.trim());
+            if (lastNum != null) {
+              _heatNumberController.text = (lastNum + 1).toString();
+            }
+          }
+        });
+      } else if (mounted) {
+        setState(() {
+          _lastHeatReading = null;
+          _lastHeatDateTime = null;
+          _lastHeatValues.clear();
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoadingLastHeat = false);
+    }
+  }
+
+  String _formatTimeDisplay(TimeOfDay time) {
+    final formatted = time.format(context);
+    if (_readingType == 'heat') {
+      if (time.hour == 0) {
+        return '$formatted (Midnight)';
+      } else if (time.hour == 12) {
+        return '$formatted (Noon / Daytime)';
+      } else if (time.hour >= 20 || time.hour < 6) {
+        return '$formatted (Night Shift)';
+      } else {
+        return '$formatted (Day Shift)';
+      }
+    }
+    return formatted;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -121,6 +178,13 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
     _isCrucibleSwitchover = false;
     _heatNumberController.clear();
     _currentDevice = device;
+    if (device.requiresHeatDay) {
+      _loadLastHeatForDevice(device.id);
+    } else {
+      _lastHeatReading = null;
+      _lastHeatDateTime = null;
+      _lastHeatValues.clear();
+    }
   }
 
   Future<void> _onSubmit(SupabaseDevice device) async {
@@ -252,12 +316,14 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
 
     if (kwhKey.isNotEmpty && kvahKey.isNotEmpty) {
       final repo = ref.read(supabaseReadingsRepoProvider);
-      final prevReading = await repo.getPreviousReading(
-        deviceId: device.id,
-        readingType: _readingType,
-        readingDateMs: AppDateUtils.nowUtcMs(),
-        heatNumber: (_readingType == 'heat' || _readingType == 'tod') ? finalHeat : '',
-      );
+      final prevReading = (_readingType == 'heat' && _lastHeatReading != null)
+          ? _lastHeatReading
+          : await repo.getPreviousReading(
+              deviceId: device.id,
+              readingType: _readingType,
+              readingDateMs: AppDateUtils.nowUtcMs(),
+              heatNumber: (_readingType == 'heat' || _readingType == 'tod') ? finalHeat : '',
+            );
 
       if (prevReading != null) {
         try {
@@ -319,13 +385,119 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
       }
     }
 
-    final selectedDateTime = DateTime(
+    var selectedDateTime = DateTime(
       _selectedDate.year,
       _selectedDate.month,
       _selectedDate.day,
       _selectedTime.hour,
       _selectedTime.minute,
     );
+
+    // Midnight rollover sanity check before submission
+    if (_readingType == 'heat' && _lastHeatDateTime != null) {
+      final lastH = _lastHeatDateTime!.hour;
+      final curH = selectedDateTime.hour;
+
+      if (lastH >= 20 && curH < 6 && _selectedDate.year == _lastHeatDateTime!.year &&
+          _selectedDate.month == _lastHeatDateTime!.month &&
+          _selectedDate.day == _lastHeatDateTime!.day) {
+        // Auto-advance date
+        _selectedDate = _selectedDate.add(const Duration(days: 1));
+        selectedDateTime = DateTime(
+          _selectedDate.year,
+          _selectedDate.month,
+          _selectedDate.day,
+          _selectedTime.hour,
+          _selectedTime.minute,
+        );
+      } else if (selectedDateTime.isBefore(_lastHeatDateTime!)) {
+        if (!mounted) return;
+        final confirmTime = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            icon: const Icon(Icons.warning_amber_rounded, size: 36, color: Colors.orange),
+            title: const Text('Reading Time Warning'),
+            content: Text(
+              'Selected Reading Time (${DateFormat('dd MMM yyyy, hh:mm a').format(selectedDateTime)}) '
+              'is earlier than the previous Heat #${_lastHeatReading?.heatNumber} '
+              '(${DateFormat('dd MMM yyyy, hh:mm a').format(_lastHeatDateTime!)}).\n\n'
+              'Please check if you need to select AM instead of PM, or advance the date.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Check Time'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Submit Anyway'),
+              ),
+            ],
+          ),
+        );
+        if (confirmTime != true) return;
+      }
+    }
+
+    // Decimal Point & High Consumption Anomaly Check
+    if (kwhKey.isNotEmpty) {
+      final currentKwh = values[kwhKey]!;
+      final prevKwh = (_readingType == 'heat' && _lastHeatValues.containsKey(kwhKey))
+          ? _lastHeatValues[kwhKey]
+          : null;
+
+      if (prevKwh != null && prevKwh > 0) {
+        final kwhDiff = currentKwh - prevKwh;
+        final currentIntDigits = currentKwh.truncate().toString().length;
+        final prevIntDigits = prevKwh.truncate().toString().length;
+        final hasExtraDigits = currentIntDigits > prevIntDigits;
+        final isMassiveDiff = kwhDiff > 5000;
+
+        if (kwhDiff > 0 && (hasExtraDigits || isMassiveDiff)) {
+          if (!mounted) return;
+          final confirmDecimal = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              icon: const Icon(Icons.warning_amber_rounded, size: 40, color: Colors.red),
+              title: const Text('⚠️ High Reading Warning!'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Current reading: ${NumberFormat('#,##0.##').format(currentKwh)}'),
+                  Text('Previous reading: ${NumberFormat('#,##0.##').format(prevKwh)}'),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Difference: ${NumberFormat('#,##0.##').format(kwhDiff)} Units',
+                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red, fontSize: 16),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Did you forget a decimal point?\n'
+                    '(e.g. did you enter a whole number instead of decimal?)',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text('Please verify the meter display before submitting.'),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Check Reading'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.red.shade700, foregroundColor: Colors.white),
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Confirm Reading is Correct'),
+                ),
+              ],
+            ),
+          );
+          if (confirmDecimal != true) return;
+        }
+      }
+    }
     final readingDateMs = selectedDateTime.toUtc().millisecondsSinceEpoch;
 
     final notifier = ref.read(readingFormNotifierProvider.notifier);
@@ -342,6 +514,11 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
     final state = ref.read(readingFormNotifierProvider);
     if (state.success) {
       SnackbarHelper.showSuccess(context, 'Reading added successfully');
+      ref.read(readingAlarmServiceProvider).onReadingSubmitted(
+        deviceId: device.id,
+        readingType: _readingType,
+        heatOrSlot: (_readingType == 'heat' || _readingType == 'tod') ? finalHeat : '',
+      );
       context.pop();
     } else if (state.error != null) {
       SnackbarHelper.showError(context, state.error!);
@@ -402,6 +579,10 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
         errors.add('${entry.device.name}: ${failure.message}');
       } else {
         successCount++;
+        ref.read(readingAlarmServiceProvider).onReadingSubmitted(
+          deviceId: entry.device.id,
+          readingType: 'day',
+        );
       }
     }
 
@@ -580,14 +761,63 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.access_time_rounded),
                     title: const Text('Time'),
-                    subtitle: Text(_selectedTime.format(context)),
+                    subtitle: Text(_formatTimeDisplay(_selectedTime)),
                     onTap: () async {
                       final picked = await showTimePicker(
                         context: context,
                         initialTime: _selectedTime,
                       );
                       if (picked != null) {
-                        setState(() => _selectedTime = picked);
+                        var finalPicked = picked;
+                        if (_readingType == 'heat' && _lastHeatDateTime != null) {
+                          final lastH = _lastHeatDateTime!.hour;
+                          final pickedH = finalPicked.hour;
+                          final pickedM = finalPicked.minute;
+
+                          // Case 1: Accidental 12:xx PM (Noon) when previous heat was at night
+                          if (lastH >= 18 && pickedH == 12) {
+                            final switchAm = await showDialog<bool>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                icon: const Icon(Icons.access_time_rounded, size: 36, color: Colors.orange),
+                                title: const Text('Did you mean 12:xx AM Midnight?'),
+                                content: Text(
+                                  'Previous Heat (#${_lastHeatReading?.heatNumber}) was at ${DateFormat('hh:mm a').format(_lastHeatDateTime!)} (Night Shift).\n\n'
+                                  'You selected 12:${pickedM.toString().padLeft(2, '0')} PM (Noon / Daytime).\n\n'
+                                  'Did this heat finish around Midnight (12:${pickedM.toString().padLeft(2, '0')} AM)?',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(ctx, false),
+                                    child: const Text('Keep 12 PM Noon'),
+                                  ),
+                                  ElevatedButton(
+                                    style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+                                    onPressed: () => Navigator.pop(ctx, true),
+                                    child: const Text('Switch to 12 AM Midnight'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (switchAm == true) {
+                              finalPicked = TimeOfDay(hour: 0, minute: pickedM);
+                            }
+                          }
+
+                          // Case 2: Midnight Rollover (previous heat >= 20:00, picked < 06:00 on same date)
+                          if (lastH >= 20 && finalPicked.hour < 6) {
+                            if (_selectedDate.year == _lastHeatDateTime!.year &&
+                                _selectedDate.month == _lastHeatDateTime!.month &&
+                                _selectedDate.day == _lastHeatDateTime!.day) {
+                              _selectedDate = _lastHeatDateTime!.add(const Duration(days: 1));
+                              SnackbarHelper.showInfo(
+                                context,
+                                '🕒 Midnight rollover: Date auto-set to ${DateFormat('dd MMM').format(_selectedDate)} (after Heat #${_lastHeatReading?.heatNumber})',
+                              );
+                            }
+                          }
+                        }
+                        setState(() => _selectedTime = finalPicked);
                       }
                     },
                   ),
@@ -881,7 +1111,65 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
               ],
             ],
 
-            if (prevReadingAsync.value != null) ...[
+            // --- Live Previous Heat Anchor Card for SMS Heats ---
+            if (_readingType == 'heat' && _isLoadingLastHeat) ...[
+              const Center(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              ),
+            ] else if (_readingType == 'heat' && _lastHeatReading != null) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 16),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: AppColors.primaryContainer.withOpacity(0.3),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.primary.withOpacity(0.35)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.bolt_rounded, size: 22, color: AppColors.primary),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Previous Heat (#${_lastHeatReading!.heatNumber}): ${DateFormat('dd MMM yyyy, hh:mm a').format(_lastHeatDateTime!)}',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                        ),
+                        if (selectedDateTime.isAfter(_lastHeatDateTime!)) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: Colors.green.shade100,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              '+${selectedDateTime.difference(_lastHeatDateTime!).inMinutes}m',
+                              style: TextStyle(color: Colors.green.shade900, fontWeight: FontWeight.bold, fontSize: 11),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Baseline Readings: KWH: ${NumberFormat('#,##0.##').format(_lastHeatValues['KWH'] ?? 0)}'
+                      '${_lastHeatValues.containsKey('KWHLT') ? '  |  KWHLT: ${NumberFormat('#,##0.##').format(_lastHeatValues['KWHLT'] ?? 0)}' : ''}',
+                      style: TextStyle(fontSize: 12, color: Colors.grey.shade800, fontWeight: FontWeight.w500),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (prevReadingAsync.value != null) ...[
               Container(
                 margin: const EdgeInsets.only(bottom: 16),
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -937,7 +1225,9 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
 
             ...currentUnits.map((unit) {
               final controller = _unitControllers[unit] ?? TextEditingController();
-              final prevVal = prevValues[unit];
+              final prevVal = (_readingType == 'heat' && _lastHeatValues.containsKey(unit))
+                  ? _lastHeatValues[unit]
+                  : prevValues[unit];
               final mf = currentFactors[unit] ?? 1.0;
               final isCumulative = _isCumulativeUnit(unit);
               final isPfField = unit.toUpperCase() == 'PF';
@@ -969,21 +1259,40 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                           builder: (context, value, child) {
                             final currentVal = double.tryParse(value.text.trim());
                             if (currentVal == null || !isCumulative) {
-                              return Text('Prev: ${prevVal.toStringAsFixed(2)}',
+                              return Text('Prev: ${NumberFormat('#,##0.##').format(prevVal)}',
                                   style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant));
                             }
                             final diff = currentVal - prevVal;
                             final consump = diff * mf;
 
-                            final Color diffColor = diff < 0 ? theme.colorScheme.error : theme.colorScheme.primary;
-                            return Row(
+                            final isHighAlert = diff > 5000 || (currentVal.truncate().toString().length > prevVal.truncate().toString().length);
+                            final Color diffColor = diff < 0
+                                ? theme.colorScheme.error
+                                : (isHighAlert ? Colors.amber.shade900 : theme.colorScheme.primary);
+                            return Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                Text('Prev: ${prevVal.toStringAsFixed(2)}  |  ',
+                                Text('Prev: ${NumberFormat('#,##0.##').format(prevVal)}  |  ',
                                     style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-                                Text('Diff: ${diff.toStringAsFixed(2)}',
+                                Text('Diff: ${NumberFormat('#,##0.##').format(diff)}',
                                     style: theme.textTheme.bodySmall?.copyWith(color: diffColor, fontWeight: FontWeight.bold)),
-                                Text('  |  Consump: ${consump.toStringAsFixed(2)}',
+                                Text('  |  Consump: ${NumberFormat('#,##0.##').format(consump)}',
                                     style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary)),
+                                if (isHighAlert && diff > 0)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 6),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: Colors.amber.shade100,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        'Check Decimal!',
+                                        style: TextStyle(color: Colors.amber.shade900, fontSize: 10, fontWeight: FontWeight.bold),
+                                      ),
+                                    ),
+                                  ),
                               ],
                             );
                           },

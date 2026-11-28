@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 import '../../../../database/supabase_providers.dart';
 import '../../../../database/repositories/supabase_readings_repository.dart';
 import '../../../../database/repositories/supabase_devices_repository.dart';
@@ -11,6 +12,7 @@ import '../../../../shared/widgets/snackbar_helper.dart';
 import '../notifiers/reading_form_notifier.dart';
 import '../notifiers/previous_reading_provider.dart';
 import '../widgets/live_power_factor_widget.dart';
+import '../../../alarms/services/reading_alarm_service.dart';
 
 class OperatorReadingEditScreen extends ConsumerStatefulWidget {
   const OperatorReadingEditScreen({super.key, required this.readingId, this.reading});
@@ -207,6 +209,80 @@ class _OperatorReadingEditScreenState extends ConsumerState<OperatorReadingEditS
     final isRf = heatText.toUpperCase() == 'R/F' || heatText.toUpperCase() == 'RF';
     final normalizedHeat = isRf ? 'R/F' : heatText;
 
+    // Decimal Point & High Consumption Anomaly Check
+    final kwhKey = values.keys.firstWhere((k) => k.toUpperCase() == 'KWH', orElse: () => '');
+    if (kwhKey.isNotEmpty) {
+      final currentKwh = values[kwhKey]!;
+      final r = widget.reading;
+      if (r != null) {
+        final prevReading = ref.read(previousReadingProvider((
+          deviceId: r.deviceId,
+          readingType: _readingType,
+          readingDateMs: r.readingDate,
+          heatNumber: _heatNumberController.text,
+          excludeReadingId: widget.readingId,
+        ))).value;
+
+        if (prevReading != null) {
+          try {
+            final prevMap = jsonDecode(prevReading.readingValues) as Map<String, dynamic>;
+            final prevKwh = (prevMap[kwhKey] ?? prevMap['KWH'] ?? prevMap['kwh']) as num?;
+            if (prevKwh != null && prevKwh > 0) {
+              final kwhDiff = currentKwh - prevKwh.toDouble();
+              final currentIntDigits = currentKwh.truncate().toString().length;
+              final prevIntDigits = prevKwh.truncate().toString().length;
+              final hasExtraDigits = currentIntDigits > prevIntDigits;
+              final isMassiveDiff = kwhDiff > 5000;
+
+              if (kwhDiff > 0 && (hasExtraDigits || isMassiveDiff)) {
+                if (!mounted) return;
+                final confirmDecimal = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    icon: const Icon(Icons.warning_amber_rounded, size: 40, color: Colors.red),
+                    title: const Text('⚠️ High Reading Warning!'),
+                    content: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Current reading: ${NumberFormat('#,##0.##').format(currentKwh)}'),
+                        Text('Previous reading: ${NumberFormat('#,##0.##').format(prevKwh)}'),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Difference: ${NumberFormat('#,##0.##').format(kwhDiff)} Units',
+                          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red, fontSize: 16),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Did you forget a decimal point?\n'
+                          '(e.g. did you enter a whole number instead of decimal?)',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text('Please verify the meter display before updating.'),
+                      ],
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Check Reading'),
+                      ),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(backgroundColor: Colors.red.shade700, foregroundColor: Colors.white),
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('Confirm Reading is Correct'),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirmDecimal != true) return;
+              }
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
     final notifier = ref.read(readingFormNotifierProvider.notifier);
     await notifier.editReading(
       readingId: widget.readingId,
@@ -220,6 +296,14 @@ class _OperatorReadingEditScreenState extends ConsumerState<OperatorReadingEditS
     final state = ref.read(readingFormNotifierProvider);
     if (state.success) {
       SnackbarHelper.showSuccess(context, 'Reading updated successfully');
+      final r = widget.reading;
+      if (r != null) {
+        ref.read(readingAlarmServiceProvider).onReadingSubmitted(
+          deviceId: r.deviceId,
+          readingType: _readingType,
+          heatOrSlot: (_readingType == 'heat' || _readingType == 'tod') ? normalizedHeat : '',
+        );
+      }
       context.pop(true);
     } else if (state.error != null) {
       SnackbarHelper.showError(context, state.error!);
@@ -398,8 +482,6 @@ class _OperatorReadingEditScreenState extends ConsumerState<OperatorReadingEditS
                     ].map((slot) {
                       final label = slot.chipLabel;
                       final tag = slot.tag;
-                      final hour = slot.hour;
-                      final minute = slot.minute;
                       final isSelected = _heatNumberController.text.trim() == tag ||
                           _heatNumberController.text.trim() == label ||
                           _heatNumberController.text.trim().toLowerCase() == tag.toLowerCase();

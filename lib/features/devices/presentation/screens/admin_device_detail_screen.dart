@@ -5,10 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../database/repositories/supabase_devices_repository.dart';
 import '../../../../routing/route_paths.dart';
-import '../../../../shared/widgets/loading_widget.dart';
-import '../../../../shared/widgets/snackbar_helper.dart';
-import '../notifiers/device_assignments_notifier.dart';
-import '../../../operators/presentation/notifiers/operators_list_notifier.dart';
+import '../widgets/meter_replacement_dialog.dart';
 
 class AdminDeviceDetailScreen extends ConsumerStatefulWidget {
   const AdminDeviceDetailScreen({super.key, required this.deviceId, this.device});
@@ -38,7 +35,16 @@ class _AdminDeviceDetailScreenState extends ConsumerState<AdminDeviceDetailScree
         title: const Text('Device Details'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.swap_horiz_rounded),
+            tooltip: 'Replace Meter / New MF',
+            onPressed: () => showDialog(
+              context: context,
+              builder: (ctx) => MeterReplacementDialog(device: device),
+            ),
+          ),
+          IconButton(
             icon: const Icon(Icons.edit_rounded),
+            tooltip: 'Edit Device Settings',
             onPressed: () => context.push(
               RoutePaths.adminDeviceEdit.replaceFirst(':id', device.id),
               extra: device,
@@ -84,7 +90,25 @@ class _AdminDeviceDetailScreenState extends ConsumerState<AdminDeviceDetailScree
               side: BorderSide.none,
             ),
             
-            const SizedBox(height: 32),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.swap_horiz_rounded, color: AppColors.primary),
+              label: const Text(
+                '🔄 Replace Meter / Change MF',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              style: OutlinedButton.styleFrom(
+                side: const BorderSide(color: AppColors.primary, width: 1.5),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              onPressed: () => showDialog(
+                context: context,
+                builder: (ctx) => MeterReplacementDialog(device: device),
+              ),
+            ),
+            
+            const SizedBox(height: 24),
             const Divider(),
             const SizedBox(height: 16),
 

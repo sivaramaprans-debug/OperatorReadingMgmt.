@@ -30,6 +30,7 @@ import '../features/logsheet/presentation/screens/log_sheet_add_screen.dart';
 import '../features/logsheet/presentation/screens/admin_departments_screen.dart';
 import '../features/logsheet/presentation/screens/plant_equipments_screen.dart';
 import '../features/settings/presentation/screens/settings_screen.dart';
+import '../features/alarms/presentation/screens/admin_alarm_settings_screen.dart';
 import '../database/repositories/supabase_operators_repository.dart';
 import '../database/repositories/supabase_devices_repository.dart';
 import '../database/repositories/supabase_readings_repository.dart';
@@ -268,6 +269,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           context,
           state,
           const AdminAuditLogsScreen(),
+        ),
+      ),
+      GoRoute(
+        path: RoutePaths.adminAlarms,
+        pageBuilder: (context, state) => _buildPageWithTransition(
+          context,
+          state,
+          const AdminAlarmSettingsScreen(),
         ),
       ),
       GoRoute(

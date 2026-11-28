@@ -132,7 +132,54 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 16),
+          // ── Reading Alarms & Reminders (Admin Only) ────────────────────────
+          if (user?.role == 'admin') ...[
+            Card(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.alarm_rounded, color: theme.colorScheme.primary),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Reading Alarms & Reminders',
+                          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Configure 15-min pre-alerts, overdue repeating alarms, and enable/disable alarms per device.',
+                      style: TextStyle(fontSize: 13, color: Colors.black87),
+                    ),
+                    const SizedBox(height: 12),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Icon(Icons.tune_rounded, color: theme.colorScheme.primary),
+                      ),
+                      title: const Text('Manage Reading Alarms', style: TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: const Text('Device alarm switches, schedules & repeat intervals'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () {
+                        context.push(RoutePaths.adminAlarms);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
 
           // ── App Updates Card ───────────────────────────────────────────────
           Card(

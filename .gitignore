@@ -49,3 +49,8 @@ google-service-account.json
 *.p12
 *.keystore
 !android/app/release.keystore
+
+*.apk
+
+Drawing*.png
+Drawing*.jpg
