@@ -551,8 +551,8 @@ class ExportReadingsUseCase {
   }) async {
     final startDate = DateTime(year, month, 1);
     final endDate = DateTime(year, month + 1, 1);
-    // Buffer query start by 2 days so predecessor reading on 31st or 1st is always present
-    final fromDateMs = AppDateUtils.toLocalMidnightUtcMs(startDate.subtract(const Duration(days: 2)));
+    // Buffer query start by 5 days so predecessor reading (even across maintenance gaps) is present
+    final fromDateMs = AppDateUtils.toLocalMidnightUtcMs(startDate.subtract(const Duration(days: 5)));
     // Include entire day of the 1st of next month
     final toDateMs = AppDateUtils.toLocalMidnightUtcMs(endDate) + 86399999;
 
@@ -716,7 +716,7 @@ class ExportReadingsUseCase {
   }) async {
     final startDate = DateTime(fyStartYear, 4, 1);
     final endDate = DateTime(fyStartYear + 1, 4, 1);
-    final fromDateMs = AppDateUtils.toLocalMidnightUtcMs(startDate.subtract(const Duration(days: 2)));
+    final fromDateMs = AppDateUtils.toLocalMidnightUtcMs(startDate.subtract(const Duration(days: 5)));
     final toDateMs = AppDateUtils.toLocalMidnightUtcMs(endDate) + 86399999;
 
     final results = await Future.wait([
@@ -760,18 +760,42 @@ class ExportReadingsUseCase {
     try {
       final excel = Excel.createExcel();
 
-      // Index 1st of month readings by device and 'year_month'
+      // Index 1st of month readings by device and 'year_month' (with boundary fallback for maintenance gaps)
       final Map<String, Map<String, SupabaseReadingWithDetails>> deviceMonthReadings = {};
       final Map<String, Map<String, List<SupabaseReadingWithDetails>>> allDeviceMonthReadings = {};
+      final Map<String, Map<DateTime, SupabaseReadingWithDetails>> exactDayByDevice = {};
       for (final rwd in readings) {
         if (rwd.reading.readingType != 'day') continue;
         final dt = DateTime.fromMillisecondsSinceEpoch(rwd.reading.readingDate, isUtc: true).toLocal();
+        final dayKey = DateTime(dt.year, dt.month, dt.day);
+        final existingExact = exactDayByDevice[rwd.reading.deviceId]?[dayKey];
+        if (existingExact == null || rwd.reading.createdAt > existingExact.reading.createdAt) {
+          exactDayByDevice.putIfAbsent(rwd.reading.deviceId, () => {})[dayKey] = rwd;
+        }
         final ymKey = '${dt.year}_${dt.month}';
         allDeviceMonthReadings.putIfAbsent(rwd.reading.deviceId, () => {}).putIfAbsent(ymKey, () => []).add(rwd);
         if (dt.day == 1) {
           final existing = deviceMonthReadings[rwd.reading.deviceId]?[ymKey];
           if (existing == null || rwd.reading.createdAt > existing.reading.createdAt) {
             deviceMonthReadings.putIfAbsent(rwd.reading.deviceId, () => {})[ymKey] = rwd;
+          }
+        }
+      }
+
+      // Fill missing 1st-of-month boundaries via nearest boundary fallback (up to 5 days prior or 4 days after)
+      for (final d in devices) {
+        final devDays = exactDayByDevice[d.id];
+        if (devDays == null) continue;
+        final devMonths = deviceMonthReadings.putIfAbsent(d.id, () => {});
+        for (int i = 0; i <= 12; i++) {
+          final calM = ((i + 3) % 12) + 1;
+          final calY = i < 9 ? fyStartYear : fyStartYear + 1;
+          final ymKey = '${calY}_$calM';
+          if (!devMonths.containsKey(ymKey)) {
+            final resolved = _resolveBoundaryReading(devDays, DateTime(calY, calM, 1));
+            if (resolved != null) {
+              devMonths[ymKey] = resolved;
+            }
           }
         }
       }
@@ -1862,8 +1886,18 @@ class ExportReadingsUseCase {
 
       for (final col in colDefs) {
         final d = col.device;
-        final rwd = deviceDayReadings[d.id]?[date];
-        final prevRwd = deviceDayReadings[d.id]?[prevDate];
+        final devMap = deviceDayReadings[d.id];
+        final rwd = devMap?[date];
+        SupabaseReadingWithDetails? prevRwd = devMap?[prevDate];
+        if (rwd != null && prevRwd == null && devMap != null) {
+          for (int back = 2; back <= 10; back++) {
+            final cand = date.subtract(Duration(days: back));
+            if (devMap[cand] != null) {
+              prevRwd = devMap[cand];
+              break;
+            }
+          }
+        }
 
         if (rwd == null) {
           row.add(TextCellValue(''));
@@ -1929,12 +1963,12 @@ class ExportReadingsUseCase {
     final initRow = <CellValue?>[TextCellValue('Initial Reading (01-$startDateStr)')];
     for (final col in colDefs) {
       if (col.type == _ColumnType.reading || col.type == _ColumnType.mdReading) {
-        final rwd = deviceDayReadings[col.device.id]?[cycleDates.first];
+        final rwd = _resolveBoundaryReading(deviceDayReadings[col.device.id], cycleDates.first);
         final vals = rwd != null ? ReadingCalculationUtils.parseValues(rwd.reading.readingValues) : null;
         final val = vals?[col.unit] ?? vals?[col.unit.toLowerCase()];
         initRow.add(_formatDoubleCell(val));
       } else if (col.type == _ColumnType.mdRecorded) {
-        final rwd = deviceDayReadings[col.device.id]?[cycleDates.first];
+        final rwd = _resolveBoundaryReading(deviceDayReadings[col.device.id], cycleDates.first);
         final vals = rwd != null ? ReadingCalculationUtils.parseValues(rwd.reading.readingValues) : null;
         final val = vals?[col.unit] ?? vals?[col.unit.toLowerCase()];
         final factor = rwd != null ? ReadingCalculationUtils.resolveEffectiveFactor(
@@ -1957,12 +1991,12 @@ class ExportReadingsUseCase {
     final finalRow = <CellValue?>[TextCellValue('Final Reading (01-$endDateStr)')];
     for (final col in colDefs) {
       if (col.type == _ColumnType.reading || col.type == _ColumnType.mdReading) {
-        final rwd = deviceDayReadings[col.device.id]?[cycleDates.last];
+        final rwd = _resolveBoundaryReading(deviceDayReadings[col.device.id], cycleDates.last);
         final vals = rwd != null ? ReadingCalculationUtils.parseValues(rwd.reading.readingValues) : null;
         final val = vals?[col.unit] ?? vals?[col.unit.toLowerCase()];
         finalRow.add(_formatDoubleCell(val));
       } else if (col.type == _ColumnType.mdRecorded) {
-        final rwd = deviceDayReadings[col.device.id]?[cycleDates.last];
+        final rwd = _resolveBoundaryReading(deviceDayReadings[col.device.id], cycleDates.last);
         final vals = rwd != null ? ReadingCalculationUtils.parseValues(rwd.reading.readingValues) : null;
         final val = vals?[col.unit] ?? vals?[col.unit.toLowerCase()];
         final factor = rwd != null ? ReadingCalculationUtils.resolveEffectiveFactor(
@@ -1985,8 +2019,8 @@ class ExportReadingsUseCase {
     final netDiffRow = <CellValue?>[TextCellValue('Net Difference')];
     for (final col in colDefs) {
       if (col.type == _ColumnType.diff) {
-        final initRwd = deviceDayReadings[col.device.id]?[cycleDates.first];
-        final finalRwd = deviceDayReadings[col.device.id]?[cycleDates.last];
+        final initRwd = _resolveBoundaryReading(deviceDayReadings[col.device.id], cycleDates.first);
+        final finalRwd = _resolveBoundaryReading(deviceDayReadings[col.device.id], cycleDates.last);
         final initVals = initRwd != null ? ReadingCalculationUtils.parseValues(initRwd.reading.readingValues) : null;
         final finalVals = finalRwd != null ? ReadingCalculationUtils.parseValues(finalRwd.reading.readingValues) : null;
         final initVal = initVals?[col.unit] ?? initVals?[col.unit.toLowerCase()];
@@ -2007,8 +2041,8 @@ class ExportReadingsUseCase {
     final totalRow = <CellValue?>[TextCellValue('Total Consumption')];
     for (final col in colDefs) {
       if (col.type == _ColumnType.consumption) {
-        final initRwd = deviceDayReadings[col.device.id]?[cycleDates.first];
-        final finalRwd = deviceDayReadings[col.device.id]?[cycleDates.last];
+        final initRwd = _resolveBoundaryReading(deviceDayReadings[col.device.id], cycleDates.first);
+        final finalRwd = _resolveBoundaryReading(deviceDayReadings[col.device.id], cycleDates.last);
         final initVals = initRwd != null ? ReadingCalculationUtils.parseValues(initRwd.reading.readingValues) : null;
         final finalVals = finalRwd != null ? ReadingCalculationUtils.parseValues(finalRwd.reading.readingValues) : null;
         final initVal = initVals?[col.unit] ?? initVals?[col.unit.toLowerCase()];
@@ -2038,6 +2072,37 @@ class ExportReadingsUseCase {
     sheet.appendRow([TextCellValue('')]);
     sheet.appendRow([TextCellValue('')]);
     sheet.appendRow([TextCellValue('')]);
+  }
+
+  /// Resolves a boundary (e.g. 1st-of-month) reading with smart fallback across
+  /// maintenance/shutdown gaps:
+  /// - Never extrapolates into future dates.
+  /// - Exact date match first, then up to 5 days prior, then up to 4 days after.
+  SupabaseReadingWithDetails? _resolveBoundaryReading(
+    Map<DateTime, SupabaseReadingWithDetails>? dayMap,
+    DateTime targetDate,
+  ) {
+    if (dayMap == null || dayMap.isEmpty) return null;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final cleanTarget = DateTime(targetDate.year, targetDate.month, targetDate.day);
+    if (cleanTarget.isAfter(today)) return null;
+
+    final exact = dayMap[cleanTarget];
+    if (exact != null) return exact;
+
+    for (int dBack = 1; dBack <= 5; dBack++) {
+      final cand = cleanTarget.subtract(Duration(days: dBack));
+      if (dayMap[cand] != null) return dayMap[cand];
+    }
+
+    for (int dFwd = 1; dFwd <= 4; dFwd++) {
+      final cand = cleanTarget.add(Duration(days: dFwd));
+      if (cand.isAfter(today)) break;
+      if (dayMap[cand] != null) return dayMap[cand];
+    }
+
+    return null;
   }
 }
 

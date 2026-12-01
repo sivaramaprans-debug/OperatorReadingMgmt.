@@ -19,6 +19,7 @@ class AddReadingUseCase {
     required String heatNumber,
     required Map<String, double> values,
     int? readingDate,
+    bool isMaintenance = false,
   }) async {
     if (values.isEmpty)
       return (null, const ValidationFailure('At least one reading value is required.'));
@@ -32,8 +33,9 @@ class AddReadingUseCase {
     final normalizedHeat = (heatNumber.trim().toUpperCase() == 'R/F' || heatNumber.trim().toUpperCase() == 'RF')
         ? 'R/F'
         : heatNumber.trim();
-    final finalHeatNumber =
-        (readingType == 'day' || readingType == 'standard') ? '' : (isTod ? heatNumber.trim() : normalizedHeat);
+    final finalHeatNumber = (readingType == 'day' || readingType == 'standard')
+        ? (isMaintenance ? 'MAINT' : '')
+        : (isTod ? heatNumber.trim() : normalizedHeat);
     if (readingType == 'heat' && finalHeatNumber.isEmpty) {
       return (null, const ValidationFailure('Heat Number is required for Heat readings.'));
     }
@@ -74,6 +76,8 @@ class AddReadingUseCase {
       final targetDate = readingDate ?? AppDateUtils.todayLocalMidnightUtcMs();
 
       // ── Zero-Difference / Identical Meter Values Safeguard ──────────────────
+      // Blocked by default to prevent accidental duplicates; allowed only when
+      // explicitly confirmed as unit maintenance / shutdown.
       final prevReading = await readingsRepo.getPreviousReading(
         deviceId: deviceId,
         readingType: readingType,
@@ -81,7 +85,7 @@ class AddReadingUseCase {
         heatNumber: finalHeatNumber,
       );
 
-      if (prevReading != null) {
+      if (prevReading != null && !isMaintenance) {
         try {
           final prevVals = (jsonDecode(prevReading.readingValues) as Map<String, dynamic>)
               .map((k, v) => MapEntry(k.toUpperCase(), (v as num).toDouble()));

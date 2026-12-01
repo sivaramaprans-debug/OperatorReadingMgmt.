@@ -70,6 +70,7 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
 
   // Map of deviceId -> TextEditingController for batch entry tabs (Pollution, Water)
   final Map<String, TextEditingController> _batchControllers = {};
+  final Set<String> _maintenanceDeviceIds = {};
   bool _isSubmittingBatch = false;
   bool _isSubmitting = false;
   bool _isCrucibleSwitchover = false;
@@ -500,6 +501,70 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
     }
     final readingDateMs = selectedDateTime.toUtc().millisecondsSinceEpoch;
 
+    // Zero-difference / Maintenance check before submission
+    bool isMaintenanceConfirmed = false;
+    final repoForDup = ref.read(supabaseReadingsRepoProvider);
+    final prevForDup = (_readingType == 'heat' && _lastHeatReading != null)
+        ? _lastHeatReading
+        : await repoForDup.getPreviousReading(
+            deviceId: device.id,
+            readingType: _readingType,
+            readingDateMs: readingDateMs,
+            heatNumber: (_readingType == 'heat' || _readingType == 'tod') ? finalHeat : '',
+          );
+
+    if (prevForDup != null) {
+      try {
+        final prevMap = (jsonDecode(prevForDup.readingValues) as Map<String, dynamic>)
+            .map((k, v) => MapEntry(k.toUpperCase(), (v as num).toDouble()));
+        const cumulativeUnits = ['KWH', 'KWHLT', 'KVAH', 'KVARH', 'LTRS'];
+        final presentCumulative =
+            values.keys.where((k) => cumulativeUnits.contains(k.toUpperCase())).toList();
+
+        if (presentCumulative.isNotEmpty) {
+          bool allIdentical = true;
+          for (final u in presentCumulative) {
+            final curVal = values[u]!;
+            final prevVal = prevMap[u.toUpperCase()];
+            if (prevVal == null || (curVal - prevVal).abs() > 0.0001) {
+              allIdentical = false;
+              break;
+            }
+          }
+          if (allIdentical) {
+            if (!mounted) return;
+            final prevDateStr = DateFormat('dd MMM yyyy, hh:mm a').format(
+              DateTime.fromMillisecondsSinceEpoch(prevForDup.readingDate, isUtc: true).toLocal(),
+            );
+            final confirmedMaint = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                icon: const Icon(Icons.build_circle_outlined, size: 40, color: Colors.orange),
+                title: const Text('Confirm Unit Maintenance?'),
+                content: Text(
+                  'All meter values are identical to the previous reading ($prevDateStr) — 0 consumption.\n\n'
+                  'Accidental duplicate readings are blocked. Only proceed if ${device.name} is under Maintenance / Shutdown.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Fix Reading'),
+                  ),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(backgroundColor: Colors.orange.shade800, foregroundColor: Colors.white),
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Confirm Maintenance (0 Cons.)'),
+                  ),
+                ],
+              ),
+            );
+            if (confirmedMaint != true) return;
+            isMaintenanceConfirmed = true;
+          }
+        }
+      } catch (_) {}
+    }
+
     final notifier = ref.read(readingFormNotifierProvider.notifier);
     await notifier.submitReading(
       deviceId: device.id,
@@ -507,6 +572,7 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
       heatNumber: (_readingType == 'heat' || _readingType == 'tod') ? finalHeat : '',
       values: values,
       readingDate: readingDateMs,
+      isMaintenance: isMaintenanceConfirmed,
     );
 
     if (!mounted) return;
@@ -528,11 +594,15 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
     }
   }
 
-  Future<void> _onSubmitBatch(List<SupabaseDevice> devices, String category) async {
+  Future<void> _onSubmitBatch(
+    List<SupabaseDevice> devices,
+    String category,
+    Map<String, SupabaseReading> prevMap,
+  ) async {
     final user = ref.read(authNotifierProvider.notifier).currentUser;
     if (user == null) return;
 
-    final List<({SupabaseDevice device, double value, String unitKey})> entries = [];
+    final List<({SupabaseDevice device, double value, String unitKey, bool isZeroDiff})> entries = [];
     for (final d in devices) {
       final controller = _batchControllers[d.id];
       if (controller == null) continue;
@@ -549,12 +619,79 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
         return;
       }
       final unitKey = d.singleMetric.isNotEmpty ? d.singleMetric : (d.dayMatrix.split(',').firstOrNull?.trim() ?? 'KWH');
-      entries.add((device: d, value: parsed, unitKey: unitKey));
+
+      double? prevVal;
+      final prevReading = prevMap[d.id];
+      if (prevReading != null) {
+        try {
+          final decoded = jsonDecode(prevReading.readingValues) as Map<String, dynamic>;
+          prevVal = ((decoded[unitKey] ?? decoded.values.firstOrNull) as num?)?.toDouble();
+        } catch (_) {}
+      }
+      final isZeroDiff = prevVal != null && (parsed - prevVal).abs() <= 0.0001;
+      entries.add((device: d, value: parsed, unitKey: unitKey, isZeroDiff: isZeroDiff));
     }
 
     if (entries.isEmpty) {
       SnackbarHelper.showError(context, 'Please enter at least one reading.');
       return;
+    }
+
+    // Require explicit Maintenance confirmation for any unchanged (0-diff) device not already marked
+    final unconfirmedMaint = entries
+        .where((e) => e.isZeroDiff && !_maintenanceDeviceIds.contains(e.device.id))
+        .toList();
+
+    final Set<String> confirmedMaintIds = {
+      for (final e in entries)
+        if (_maintenanceDeviceIds.contains(e.device.id) && e.isZeroDiff) e.device.id,
+    };
+
+    if (unconfirmedMaint.isNotEmpty) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: const Icon(Icons.build_circle_outlined, size: 40, color: Colors.orange),
+          title: const Text('Confirm Unit Maintenance?'),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'The following equipment show the EXACT same reading as previous (0 consumption). '
+                  'Accidental duplicates are blocked.\n\nConfirm they are under Maintenance / Shutdown?',
+                ),
+                const SizedBox(height: 10),
+                ...unconfirmedMaint.map(
+                  (e) => Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '• ${e.device.name}: ${NumberFormat('#,##0.##').format(e.value)} ${e.unitKey}',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel & Edit'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.orange.shade800, foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Confirm Maintenance'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+      for (final e in unconfirmedMaint) {
+        confirmedMaintIds.add(e.device.id);
+      }
     }
 
     setState(() {
@@ -567,6 +704,7 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
     List<String> errors = [];
 
     for (final entry in entries) {
+      final isMaint = confirmedMaintIds.contains(entry.device.id);
       final (_, failure) = await useCase.call(
         operatorId: user.id,
         deviceId: entry.device.id,
@@ -574,11 +712,13 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
         heatNumber: '',
         values: {entry.unitKey: entry.value},
         readingDate: nowMs,
+        isMaintenance: isMaint,
       );
       if (failure != null) {
         errors.add('${entry.device.name}: ${failure.message}');
       } else {
         successCount++;
+        _maintenanceDeviceIds.remove(entry.device.id);
         ref.read(readingAlarmServiceProvider).onReadingSubmitted(
           deviceId: entry.device.id,
           readingType: 'day',
@@ -1358,15 +1498,21 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                   if (prevReading != null) {
                     try {
                       final decoded = jsonDecode(prevReading.readingValues) as Map<String, dynamic>;
-                      prevVal = (decoded[unitKey] ?? decoded.values.firstOrNull) as double?;
+                      prevVal = ((decoded[unitKey] ?? decoded.values.firstOrNull) as num?)?.toDouble();
                     } catch (_) {}
                   }
+                  final isMaint = _maintenanceDeviceIds.contains(d.id);
 
                   return Card(
                     margin: const EdgeInsets.only(bottom: 16),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(color: theme.colorScheme.outlineVariant.withOpacity(0.5)),
+                      side: BorderSide(
+                        color: isMaint
+                            ? Colors.orange.shade400
+                            : theme.colorScheme.outlineVariant.withOpacity(0.5),
+                        width: isMaint ? 1.5 : 1.0,
+                      ),
                     ),
                     elevation: 0,
                     child: Padding(
@@ -1388,19 +1534,58 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                                 ),
                               ),
                               if (mf != 1.0)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: theme.colorScheme.secondaryContainer,
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    'MF: ${NumberFormat('#,##0.##').format(mf)}',
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      fontWeight: FontWeight.bold,
-                                      color: theme.colorScheme.onSecondaryContainer,
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: theme.colorScheme.secondaryContainer,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      'MF: ${NumberFormat('#,##0.##').format(mf)}',
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        fontWeight: FontWeight.bold,
+                                        color: theme.colorScheme.onSecondaryContainer,
+                                      ),
                                     ),
                                   ),
+                                ),
+                              if (prevVal != null)
+                                FilterChip(
+                                  label: Text(
+                                    'Maint.',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: isMaint ? Colors.white : Colors.orange.shade900,
+                                    ),
+                                  ),
+                                  avatar: Icon(
+                                    Icons.build_circle_outlined,
+                                    size: 14,
+                                    color: isMaint ? Colors.white : Colors.orange.shade800,
+                                  ),
+                                  selected: isMaint,
+                                  selectedColor: Colors.orange.shade700,
+                                  backgroundColor: Colors.orange.shade50,
+                                  side: BorderSide(color: Colors.orange.shade300),
+                                  visualDensity: VisualDensity.compact,
+                                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  onSelected: (selected) {
+                                    setState(() {
+                                      if (selected) {
+                                        _maintenanceDeviceIds.add(d.id);
+                                        final pv = prevVal!;
+                                        controller.text = pv == pv.truncateToDouble()
+                                            ? pv.toInt().toString()
+                                            : pv.toString();
+                                      } else {
+                                        _maintenanceDeviceIds.remove(d.id);
+                                        controller.clear();
+                                      }
+                                    });
+                                  },
                                 ),
                             ],
                           ),
@@ -1411,9 +1596,19 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                               labelText: 'Current Reading ($unitKey)',
                               prefixIcon: const Icon(Icons.speed_rounded),
                               suffixText: unitKey,
+                              helperText: isMaint ? 'Marked as Unit Maintenance / Shutdown (0 consumption)' : null,
+                              helperStyle: TextStyle(color: Colors.orange.shade800, fontWeight: FontWeight.w600),
                             ),
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             textInputAction: TextInputAction.next,
+                            onChanged: (val) {
+                              if (_maintenanceDeviceIds.contains(d.id)) {
+                                final parsed = double.tryParse(val.trim());
+                                if (parsed == null || (prevVal != null && (parsed - prevVal).abs() > 0.0001)) {
+                                  setState(() => _maintenanceDeviceIds.remove(d.id));
+                                }
+                              }
+                            },
                           ),
                           const SizedBox(height: 8),
                           Row(
@@ -1474,7 +1669,7 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                 child: AppButton(
                   label: 'Submit All Readings',
                   isLoading: _isSubmittingBatch,
-                  onPressed: () => _onSubmitBatch(devices, category),
+                  onPressed: () => _onSubmitBatch(devices, category, prevMap),
                 ),
               ),
             ),

@@ -36,6 +36,7 @@ class ReadingFormNotifier extends AutoDisposeNotifier<ReadingFormState> {
     required String heatNumber,
     required Map<String, double> values,
     int? readingDate,
+    bool isMaintenance = false,
   }) async {
     state = state.copyWith(isLoading: true, error: null);
     final user = ref.read(authNotifierProvider.notifier).currentUser;
@@ -52,6 +53,7 @@ class ReadingFormNotifier extends AutoDisposeNotifier<ReadingFormState> {
       heatNumber: heatNumber,
       values: values,
       readingDate: readingDate,
+      isMaintenance: isMaintenance,
     );
 
     if (failure != null) {
