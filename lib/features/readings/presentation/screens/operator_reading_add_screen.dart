@@ -37,11 +37,9 @@ final previousReadingsMapProvider = FutureProvider.autoDispose.family<Map<String
 
   final Map<String, SupabaseReading> results = {};
   for (final d in catDevices) {
-    final prev = await readingsRepo.getPreviousReading(
+    final prev = await readingsRepo.getLatestReadingForStream(
       deviceId: d.id,
       readingType: 'day',
-      readingDateMs: AppDateUtils.nowUtcMs(),
-      heatNumber: '',
     );
     if (prev != null) {
       results[d.id] = prev;
@@ -580,6 +578,8 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
     final state = ref.read(readingFormNotifierProvider);
     if (state.success) {
       SnackbarHelper.showSuccess(context, 'Reading added successfully');
+      ref.invalidate(previousReadingProvider);
+      ref.invalidate(latestReadingForStreamProvider);
       ref.read(readingAlarmServiceProvider).onReadingSubmitted(
         deviceId: device.id,
         readingType: _readingType,
@@ -837,6 +837,13 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
       heatNumber: _heatNumberController.text,
       excludeReadingId: null,
     )));
+    final latestStreamAsync = ref.watch(latestReadingForStreamProvider((
+      deviceId: selectedDevice.id,
+      readingType: _readingType,
+    )));
+    final latestEditableReading = _readingType == 'heat'
+        ? (_lastHeatReading ?? latestStreamAsync.value)
+        : (latestStreamAsync.value ?? prevReadingAsync.value);
 
     Map<String, double> prevValues = {};
     if (prevReadingAsync.value != null) {
@@ -1298,6 +1305,31 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                             ),
                           ),
                         ],
+                        TextButton.icon(
+                          icon: const Icon(Icons.edit_outlined, size: 16),
+                          label: const Text('Edit Last', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            visualDensity: VisualDensity.compact,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () async {
+                            final updated = await Navigator.of(context).push<bool>(
+                              MaterialPageRoute(
+                                builder: (_) => OperatorReadingEditScreen(
+                                  readingId: _lastHeatReading!.id,
+                                  reading: _lastHeatReading,
+                                ),
+                              ),
+                            );
+                            if (updated == true) {
+                              await _loadLastHeatForDevice(selectedDevice.id);
+                              ref.invalidate(previousReadingProvider);
+                              ref.invalidate(latestReadingForStreamProvider);
+                              ref.invalidate(operatorReadingsForDeviceProvider(selectedDevice.id));
+                            }
+                          },
+                        ),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -1309,7 +1341,7 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                   ],
                 ),
               ),
-            ] else if (prevReadingAsync.value != null) ...[
+            ] else if (latestEditableReading != null) ...[
               Container(
                 margin: const EdgeInsets.only(bottom: 16),
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -1327,7 +1359,9 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Last Entry: ${DateFormat('dd MMM yyyy, hh:mm a').format(DateTime.fromMillisecondsSinceEpoch(prevReadingAsync.value!.readingDate).toLocal())}${prevReadingAsync.value!.heatNumber.isNotEmpty ? ' (Heat #${prevReadingAsync.value!.heatNumber})' : ''}',
+                            'Last ${_readingType == 'tod' ? 'TOD' : (_readingType == 'heat' ? 'Heat' : 'Day')} Entry: '
+                            '${DateFormat('dd MMM yyyy, hh:mm a').format(DateTime.fromMillisecondsSinceEpoch(latestEditableReading.readingDate, isUtc: true).toLocal())}'
+                            '${latestEditableReading.heatNumber.isNotEmpty ? ' (${_readingType == 'tod' ? latestEditableReading.heatNumber : 'Heat #${latestEditableReading.heatNumber}'})' : ''}',
                             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
                           Text(
@@ -1348,13 +1382,15 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                         final updated = await Navigator.of(context).push<bool>(
                           MaterialPageRoute(
                             builder: (_) => OperatorReadingEditScreen(
-                              readingId: prevReadingAsync.value!.id,
-                              reading: prevReadingAsync.value,
+                              readingId: latestEditableReading.id,
+                              reading: latestEditableReading,
                             ),
                           ),
                         );
                         if (updated == true) {
                           ref.invalidate(previousReadingProvider);
+                          ref.invalidate(latestReadingForStreamProvider);
+                          ref.invalidate(operatorReadingsForDeviceProvider(selectedDevice.id));
                         }
                       },
                     ),
@@ -1613,47 +1649,82 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                           const SizedBox(height: 8),
                           Row(
                             children: [
-                              Text(
-                                'Previous: ${prevVal != null ? NumberFormat('#,##0.##').format(prevVal) : '—'}',
-                                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                              Expanded(
+                                child: Text(
+                                  prevReading != null
+                                      ? 'Last (${DateFormat('dd MMM, hh:mm a').format(DateTime.fromMillisecondsSinceEpoch(prevReading.readingDate, isUtc: true).toLocal())}): '
+                                        '${prevVal != null ? NumberFormat('#,##0.##').format(prevVal) : '—'}'
+                                      : 'Previous: —',
+                                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                                ),
                               ),
-                              const Spacer(),
-                              ValueListenableBuilder<TextEditingValue>(
-                                valueListenable: controller,
-                                builder: (context, value, child) {
-                                  final currentVal = double.tryParse(value.text.trim());
-                                  if (currentVal == null || prevVal == null) {
-                                    return const SizedBox.shrink();
-                                  }
-                                  final diff = currentVal - prevVal;
-                                  final consump = diff * mf;
-                                  final displayUnit = category == DeviceCategory.water ? 'Litres' : 'KWH';
-
-                                  return Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        'Diff: ${diff.toStringAsFixed(2)}',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: diff < 0 ? theme.colorScheme.error : theme.colorScheme.primary,
+                              if (prevReading != null)
+                                TextButton.icon(
+                                  icon: const Icon(Icons.edit_outlined, size: 15),
+                                  label: const Text('Edit Last', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    visualDensity: VisualDensity.compact,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () async {
+                                    final updated = await Navigator.of(context).push<bool>(
+                                      MaterialPageRoute(
+                                        builder: (_) => OperatorReadingEditScreen(
+                                          readingId: prevReading.id,
+                                          reading: prevReading,
                                         ),
                                       ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        '| Cons: ${NumberFormat('#,##0.##').format(consump)} $displayUnit',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: theme.colorScheme.primary,
-                                        ),
-                                      ),
-                                    ],
-                                  );
-                                },
-                              ),
+                                    );
+                                    if (updated == true) {
+                                      ref.invalidate(previousReadingsMapProvider(category));
+                                      ref.invalidate(operatorReadingsForDeviceProvider(d.id));
+                                      if (_maintenanceDeviceIds.contains(d.id)) {
+                                        controller.clear();
+                                        setState(() => _maintenanceDeviceIds.remove(d.id));
+                                      }
+                                    }
+                                  },
+                                ),
                             ],
+                          ),
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: controller,
+                            builder: (context, value, child) {
+                              final currentVal = double.tryParse(value.text.trim());
+                              if (currentVal == null || prevVal == null) {
+                                return const SizedBox.shrink();
+                              }
+                              final diff = currentVal - prevVal;
+                              final consump = diff * mf;
+                              final displayUnit = category == DeviceCategory.water ? 'Litres' : 'KWH';
+
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      'Diff: ${diff.toStringAsFixed(2)}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: diff < 0 ? theme.colorScheme.error : theme.colorScheme.primary,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      '| Cons: ${NumberFormat('#,##0.##').format(consump)} $displayUnit',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: theme.colorScheme.primary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
                           ),
                         ],
                       ),

@@ -426,8 +426,38 @@ class SupabaseReadingsRepository {
     return SupabaseReading.fromMap(data);
   }
 
-  /// Checks if a reading is the latest (most recent) reading entered for its device.
-  /// Used to allow operators to edit the most recent reading while locking older entries.
+  /// Returns the most recently submitted reading for a device within a specific
+  /// reading stream ('heat', 'tod', or 'day'/'standard').
+  Future<SupabaseReading?> getLatestReadingForStream({
+    required String deviceId,
+    required String readingType,
+  }) async {
+    var query = supabase
+        .from(_table)
+        .select()
+        .eq('device_id', deviceId);
+
+    if (readingType == 'heat') {
+      query = query.eq('reading_type', 'heat');
+    } else if (readingType == 'tod') {
+      query = query.eq('reading_type', 'tod');
+    } else {
+      query = query.inFilter('reading_type', ['day', 'standard']);
+    }
+
+    final data = await query
+        .order('reading_date', ascending: false)
+        .order('created_at', ascending: false)
+        .limit(1)
+        .maybeSingle();
+    if (data == null) return null;
+    return SupabaseReading.fromMap(data);
+  }
+
+  /// Checks if a reading is the latest (most recent) reading entered for its device
+  /// within the same reading stream ('heat' vs 'tod' vs 'day'/'standard').
+  /// Used to allow operators to edit the most recent reading of each stream independently
+  /// (e.g., entering a fixed-time Day reading does not lock editing the last Heat reading).
   Future<bool> isLatestReadingForDevice({
     required String deviceId,
     required String readingId,
@@ -440,11 +470,22 @@ class SupabaseReadingsRepository {
     if (targetData == null) return false;
     final target = SupabaseReading.fromMap(targetData);
 
-    // Fetch readings for this device that are newer or equal date
-    final newerData = await supabase
+    // Scope comparison to the same reading stream so Day/TOD/Heat edits stay independent
+    var newerQuery = supabase
         .from(_table)
         .select()
-        .eq('device_id', deviceId)
+        .eq('device_id', deviceId);
+
+    if (target.readingType == 'heat') {
+      newerQuery = newerQuery.eq('reading_type', 'heat');
+    } else if (target.readingType == 'tod') {
+      newerQuery = newerQuery.eq('reading_type', 'tod');
+    } else {
+      newerQuery = newerQuery.inFilter('reading_type', ['day', 'standard']);
+    }
+
+    // Fetch readings in the same stream that are newer or equal date
+    final newerData = await newerQuery
         .neq('id', readingId)
         .gte('reading_date', target.readingDate)
         .order('reading_date', ascending: false)
@@ -460,7 +501,9 @@ class SupabaseReadingsRepository {
         if (target.readingType == 'heat' && r.readingType == 'heat') {
           final tHeat = int.tryParse(target.heatNumber) ?? 0;
           final rHeat = int.tryParse(r.heatNumber) ?? 0;
-          if (rHeat > tHeat) return false;
+          if (rHeat > tHeat || (rHeat == tHeat && r.createdAt > target.createdAt)) {
+            return false;
+          }
         } else if (r.createdAt > target.createdAt) {
           return false;
         }

@@ -74,21 +74,31 @@ class _OperatorReadingEditScreenState extends ConsumerState<OperatorReadingEditS
           _device = device;
           _loading = false;
           if (device != null) {
-            _heatUnits = device.matrix.isEmpty
-                ? []
-                : device.matrix.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
-            _dayUnits = device.dayMatrix.isEmpty
-                ? []
-                : device.dayMatrix.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
-            
-            // Parse existing values and pre-populate controllers
+            // Parse existing values first so fallback unit resolution always matches stored keys
             Map<String, double> existingValues = {};
             try {
               final decoded = jsonDecode(r.readingValues) as Map<String, dynamic>;
               existingValues = decoded.map((k, v) => MapEntry(k, (v as num).toDouble()));
             } catch (_) {}
 
-            final allUnits = {..._heatUnits, ..._dayUnits};
+            _heatUnits = device.matrix.isEmpty
+                ? []
+                : device.matrix.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+            _dayUnits = device.dayMatrix.isEmpty
+                ? []
+                : device.dayMatrix.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+
+            if (_dayUnits.isEmpty) {
+              if (_heatUnits.isNotEmpty) {
+                _dayUnits = List<String>.from(_heatUnits);
+              } else if (device.singleMetric.isNotEmpty) {
+                _dayUnits = [device.singleMetric.trim()];
+              } else if (existingValues.isNotEmpty) {
+                _dayUnits = existingValues.keys.toList();
+              }
+            }
+
+            final allUnits = {..._heatUnits, ..._dayUnits, ...existingValues.keys};
             for (final unit in allUnits) {
               final controller = TextEditingController(
                 text: existingValues.containsKey(unit) ? existingValues[unit]!.toStringAsFixed(2) : '',
@@ -435,7 +445,7 @@ class _OperatorReadingEditScreenState extends ConsumerState<OperatorReadingEditS
                           setState(() {
                             _readingType = val!;
                             if (_heatNumberController.text.isEmpty) {
-                              _heatNumberController.text = '6:00 AM';
+                              _heatNumberController.text = '6 AM – 10 AM';
                             }
                           });
                         },

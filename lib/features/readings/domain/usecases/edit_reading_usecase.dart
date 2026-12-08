@@ -39,6 +39,10 @@ class EditReadingUseCase {
         return (false, const NotFoundFailure('Reading not found.'));
       }
 
+      final preservedHeatNumber = (readingType == 'day' || readingType == 'standard')
+          ? (existing.heatNumber == 'MAINT' ? 'MAINT' : '')
+          : heatNumber.trim();
+
       if (existing.operatorId != operatorId) {
         return (false, const ValidationFailure('You do not have permission to edit this reading.'));
       }
@@ -51,12 +55,12 @@ class EditReadingUseCase {
         return (false, const ValidationFailure('Only the last entered reading for this device can be edited. Subsequent readings have already been recorded.'));
       }
 
-      if (existing.readingType != readingType || existing.heatNumber != finalHeatNumber) {
+      if (existing.readingType != readingType || existing.heatNumber != preservedHeatNumber) {
         final isDuplicate = await readingsRepo.existsDuplicate(
           deviceId: existing.deviceId,
           readingDateMs: existing.readingDate,
           readingType: readingType,
-          heatNumber: finalHeatNumber,
+          heatNumber: preservedHeatNumber,
           excludeId: readingId,
         );
         if (isDuplicate) {
@@ -67,7 +71,7 @@ class EditReadingUseCase {
       final valuesJson = jsonEncode(values);
       await supabase.from('readings').update({
         'reading_type': readingType,
-        'heat_number': finalHeatNumber,
+        'heat_number': preservedHeatNumber,
         'reading_values': valuesJson,
       }).eq('id', readingId);
 
