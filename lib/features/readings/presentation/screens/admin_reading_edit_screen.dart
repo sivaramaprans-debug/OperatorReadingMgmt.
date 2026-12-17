@@ -377,6 +377,10 @@ class _AdminReadingEditScreenState extends ConsumerState<AdminReadingEditScreen>
                               final picked = await showTimePicker(
                                 context: context,
                                 initialTime: _selectedTime,
+                                builder: (context, child) => MediaQuery(
+                                  data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+                                  child: child!,
+                                ),
                               );
                               if (picked != null) {
                                 setState(() => _selectedTime = picked);

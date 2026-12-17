@@ -394,6 +394,10 @@ class _AdminAlarmSettingsScreenState extends ConsumerState<AdminAlarmSettingsScr
     final pickedTime = await showTimePicker(
       context: context,
       initialTime: const TimeOfDay(hour: 8, minute: 0),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+        child: child!,
+      ),
     );
 
     if (pickedTime != null) {

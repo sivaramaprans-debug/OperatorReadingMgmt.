@@ -705,7 +705,7 @@ class _SummaryTableViewState extends ConsumerState<_SummaryTableView> {
                                   String val = '';
                                   if (colType == 'heat') val = rwd.reading.heatNumber;
                                   if (colType == 'time') {
-                                    val = DateFormat('hh:mm a').format(
+                                    val = DateFormat('HH:mm').format(
                                       DateTime.fromMillisecondsSinceEpoch(rwd.reading.readingDate, isUtc: true).toLocal(),
                                     );
                                   }
@@ -823,7 +823,7 @@ class _SummaryTableViewState extends ConsumerState<_SummaryTableView> {
                                 }
 
                                 final r = rwd.reading;
-                                final readingTimeStr = DateFormat('hh:mm a').format(
+                                final readingTimeStr = DateFormat('HH:mm').format(
                                   DateTime.fromMillisecondsSinceEpoch(r.readingDate, isUtc: true).toLocal(),
                                 );
                                 final kwhStr = _consStr(r.id, 'KWH', d.id);

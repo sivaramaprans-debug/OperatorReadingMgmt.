@@ -77,7 +77,7 @@ class _AuditLogTile extends StatelessWidget {
       iconColor = AppColors.tertiary;
     }
 
-    final dateStr = DateFormat('MMM d, yyyy h:mm a').format(
+    final dateStr = DateFormat('MMM d, yyyy HH:mm').format(
       DateTime.fromMillisecondsSinceEpoch(log.createdAt, isUtc: true).toLocal(),
     );
 

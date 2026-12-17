@@ -113,7 +113,9 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
   }
 
   String _formatTimeDisplay(TimeOfDay time) {
-    final formatted = time.format(context);
+    final hh = time.hour.toString().padLeft(2, '0');
+    final mm = time.minute.toString().padLeft(2, '0');
+    final formatted = '$hh:$mm';
     if (_readingType == 'heat') {
       if (time.hour == 0) {
         return '$formatted (Midnight)';
@@ -125,7 +127,7 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
         return '$formatted (Day Shift)';
       }
     }
-    return formatted;
+    return '$formatted hrs';
   }
 
   @override
@@ -417,10 +419,10 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
             icon: const Icon(Icons.warning_amber_rounded, size: 36, color: Colors.orange),
             title: const Text('Reading Time Warning'),
             content: Text(
-              'Selected Reading Time (${DateFormat('dd MMM yyyy, hh:mm a').format(selectedDateTime)}) '
+              'Selected Reading Time (${DateFormat('dd MMM yyyy, HH:mm').format(selectedDateTime)}) '
               'is earlier than the previous Heat #${_lastHeatReading?.heatNumber} '
-              '(${DateFormat('dd MMM yyyy, hh:mm a').format(_lastHeatDateTime!)}).\n\n'
-              'Please check if you need to select AM instead of PM, or advance the date.',
+              '(${DateFormat('dd MMM yyyy, HH:mm').format(_lastHeatDateTime!)}).\n\n'
+              'Please check the 24-hour time (e.g. 00:05 Midnight vs 12:05 Noon) or advance the date.',
             ),
             actions: [
               TextButton(
@@ -436,6 +438,35 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
         );
         if (confirmTime != true) return;
       }
+    }
+
+    // Future-time safeguard: prevents accidental wrong 24-hour selection (e.g. 23:05 instead of 11:05)
+    final nowLocal = DateTime.now();
+    if (selectedDateTime.isAfter(nowLocal.add(const Duration(minutes: 30)))) {
+      if (!mounted) return;
+      final confirmFuture = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: const Icon(Icons.schedule_rounded, size: 36, color: Colors.red),
+          title: const Text('Future Time Warning'),
+          content: Text(
+            'Selected Reading Time (${DateFormat('dd MMM yyyy, HH:mm').format(selectedDateTime)}) '
+            'is ahead of the current clock (${DateFormat('dd MMM yyyy, HH:mm').format(nowLocal)}).\n\n'
+            'Please verify the 24-hour time (e.g. 11:05 for morning vs 23:05 for night) and date.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Check Time'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Submit Anyway'),
+            ),
+          ],
+        ),
+      );
+      if (confirmFuture != true) return;
     }
 
     // Decimal Point & High Consumption Anomaly Check
@@ -531,7 +562,7 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
           }
           if (allIdentical) {
             if (!mounted) return;
-            final prevDateStr = DateFormat('dd MMM yyyy, hh:mm a').format(
+            final prevDateStr = DateFormat('dd MMM yyyy, HH:mm').format(
               DateTime.fromMillisecondsSinceEpoch(prevForDup.readingDate, isUtc: true).toLocal(),
             );
             final confirmedMaint = await showDialog<bool>(
@@ -913,6 +944,12 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                       final picked = await showTimePicker(
                         context: context,
                         initialTime: _selectedTime,
+                        builder: (context, child) {
+                          return MediaQuery(
+                            data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+                            child: child!,
+                          );
+                        },
                       );
                       if (picked != null) {
                         var finalPicked = picked;
@@ -920,33 +957,34 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                           final lastH = _lastHeatDateTime!.hour;
                           final pickedH = finalPicked.hour;
                           final pickedM = finalPicked.minute;
+                          final mStr = pickedM.toString().padLeft(2, '0');
 
-                          // Case 1: Accidental 12:xx PM (Noon) when previous heat was at night
+                          // Case 1: Selected 12:xx (Noon) when previous heat was in Night Shift
                           if (lastH >= 18 && pickedH == 12) {
-                            final switchAm = await showDialog<bool>(
+                            final switchMidnight = await showDialog<bool>(
                               context: context,
                               builder: (ctx) => AlertDialog(
                                 icon: const Icon(Icons.access_time_rounded, size: 36, color: Colors.orange),
-                                title: const Text('Did you mean 12:xx AM Midnight?'),
+                                title: const Text('Did you mean 00:xx Midnight?'),
                                 content: Text(
-                                  'Previous Heat (#${_lastHeatReading?.heatNumber}) was at ${DateFormat('hh:mm a').format(_lastHeatDateTime!)} (Night Shift).\n\n'
-                                  'You selected 12:${pickedM.toString().padLeft(2, '0')} PM (Noon / Daytime).\n\n'
-                                  'Did this heat finish around Midnight (12:${pickedM.toString().padLeft(2, '0')} AM)?',
+                                  'Previous Heat (#${_lastHeatReading?.heatNumber}) was at ${DateFormat('HH:mm').format(_lastHeatDateTime!)} (Night Shift).\n\n'
+                                  'You selected 12:$mStr (Noon / Daytime).\n\n'
+                                  'Did this heat finish around Midnight (00:$mStr)?',
                                 ),
                                 actions: [
                                   TextButton(
                                     onPressed: () => Navigator.pop(ctx, false),
-                                    child: const Text('Keep 12 PM Noon'),
+                                    child: Text('Keep 12:$mStr Noon'),
                                   ),
                                   ElevatedButton(
                                     style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
                                     onPressed: () => Navigator.pop(ctx, true),
-                                    child: const Text('Switch to 12 AM Midnight'),
+                                    child: Text('Switch to 00:$mStr Midnight'),
                                   ),
                                 ],
                               ),
                             );
-                            if (switchAm == true) {
+                            if (switchMidnight == true) {
                               finalPicked = TimeOfDay(hour: 0, minute: pickedM);
                             }
                           }
@@ -1288,7 +1326,7 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Previous Heat (#${_lastHeatReading!.heatNumber}): ${DateFormat('dd MMM yyyy, hh:mm a').format(_lastHeatDateTime!)}',
+                            'Previous Heat (#${_lastHeatReading!.heatNumber}): ${DateFormat('dd MMM yyyy, HH:mm').format(_lastHeatDateTime!)}',
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                           ),
                         ),
@@ -1360,7 +1398,7 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                         children: [
                           Text(
                             'Last ${_readingType == 'tod' ? 'TOD' : (_readingType == 'heat' ? 'Heat' : 'Day')} Entry: '
-                            '${DateFormat('dd MMM yyyy, hh:mm a').format(DateTime.fromMillisecondsSinceEpoch(latestEditableReading.readingDate, isUtc: true).toLocal())}'
+                            '${DateFormat('dd MMM yyyy, HH:mm').format(DateTime.fromMillisecondsSinceEpoch(latestEditableReading.readingDate, isUtc: true).toLocal())}'
                             '${latestEditableReading.heatNumber.isNotEmpty ? ' (${_readingType == 'tod' ? latestEditableReading.heatNumber : 'Heat #${latestEditableReading.heatNumber}'})' : ''}',
                             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                           ),
@@ -1652,7 +1690,7 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                               Expanded(
                                 child: Text(
                                   prevReading != null
-                                      ? 'Last (${DateFormat('dd MMM, hh:mm a').format(DateTime.fromMillisecondsSinceEpoch(prevReading.readingDate, isUtc: true).toLocal())}): '
+                                      ? 'Last (${DateFormat('dd MMM, HH:mm').format(DateTime.fromMillisecondsSinceEpoch(prevReading.readingDate, isUtc: true).toLocal())}): '
                                         '${prevVal != null ? NumberFormat('#,##0.##').format(prevVal) : '—'}'
                                       : 'Previous: —',
                                   style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),

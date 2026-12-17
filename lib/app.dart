@@ -23,6 +23,14 @@ class App extends ConsumerWidget {
       darkTheme: AppTheme.dark,
       themeMode: themeMode,
 
+      // Force 24-hour clock format app-wide regardless of phone 12h AM/PM settings
+      builder: (context, child) {
+        return MediaQuery(
+          data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
+
       // GoRouter integration
       routerConfig: router,
     );

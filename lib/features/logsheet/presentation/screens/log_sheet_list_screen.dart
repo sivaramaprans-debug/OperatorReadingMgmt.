@@ -337,7 +337,7 @@ class _LogSheetCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final logDate = DateTime.fromMillisecondsSinceEpoch(entry.logDate, isUtc: true).toLocal();
-    final dateStr = DateFormat('dd MMM yyyy, hh:mm a').format(logDate);
+    final dateStr = DateFormat('dd MMM yyyy, HH:mm').format(logDate);
     final isBreakdown = entry.workType.toLowerCase().contains('breakdown');
 
     return Card(

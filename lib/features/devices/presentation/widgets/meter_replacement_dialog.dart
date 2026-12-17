@@ -90,7 +90,7 @@ class _MeterReplacementDialogState extends ConsumerState<MeterReplacementDialog>
           final decoded = jsonDecode(valsStr) as Map<String, dynamic>;
           setState(() {
             if (dateMs > 0) {
-              _lastReadingTimestamp = DateFormat('dd MMM yyyy, hh:mm a')
+              _lastReadingTimestamp = DateFormat('dd MMM yyyy, HH:mm')
                   .format(DateTime.fromMillisecondsSinceEpoch(dateMs, isUtc: true).toLocal());
             }
             for (final u in _units) {
@@ -384,6 +384,10 @@ class _MeterReplacementDialogState extends ConsumerState<MeterReplacementDialog>
                         final picked = await showTimePicker(
                           context: context,
                           initialTime: _selectedTime,
+                          builder: (context, child) => MediaQuery(
+                            data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+                            child: child!,
+                          ),
                         );
                         if (picked != null) setState(() => _selectedTime = picked);
                       },

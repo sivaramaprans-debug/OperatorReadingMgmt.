@@ -474,8 +474,8 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
       final readingDt = DateTime.fromMillisecondsSinceEpoch(r.readingDate, isUtc: true).toLocal();
       final postedDt = DateTime.fromMillisecondsSinceEpoch(r.createdAt, isUtc: true).toLocal();
       final dateStr = DateFormat('dd MMM yyyy').format(readingDt);
-      final readingTimeStr = DateFormat('hh:mm a').format(readingDt);
-      final postedTimeStr = DateFormat('hh:mm a').format(postedDt);
+      final readingTimeStr = DateFormat('HH:mm').format(readingDt);
+      final postedTimeStr = DateFormat('HH:mm').format(postedDt);
       final values = _parseValues(r.readingValues);
       final isHeat = r.readingType == 'heat';
       final diffs = diffMap[r.id] ?? {};
@@ -825,7 +825,7 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
                         width: _fixedW,
                         onTap: () => _copySingleColumn(
                           'Reading Time',
-                          displayReadings.map((r) => DateFormat('hh:mm a').format(DateTime.fromMillisecondsSinceEpoch(r.readingDate, isUtc: true).toLocal())).toList(),
+                          displayReadings.map((r) => DateFormat('HH:mm').format(DateTime.fromMillisecondsSinceEpoch(r.readingDate, isUtc: true).toLocal())).toList(),
                         ),
                         tooltip: 'Click to copy all Reading Times for Excel',
                       ),
@@ -948,8 +948,8 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
                       final readingDt = DateTime.fromMillisecondsSinceEpoch(r.readingDate, isUtc: true).toLocal();
                       final postedDt = DateTime.fromMillisecondsSinceEpoch(r.createdAt, isUtc: true).toLocal();
                       final dateStr = DateFormat('dd MMM yy').format(readingDt);
-                      final readingTimeStr = DateFormat('hh:mm a').format(readingDt);
-                      final postedTimeStr = DateFormat('hh:mm a').format(postedDt);
+                      final readingTimeStr = DateFormat('HH:mm').format(readingDt);
+                      final postedTimeStr = DateFormat('HH:mm').format(postedDt);
                       final values = _parseValues(r.readingValues);
                       final isHeat = r.readingType == 'heat';
                       final diffs = diffMap[r.id] ?? {};

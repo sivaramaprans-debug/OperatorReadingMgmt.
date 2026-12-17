@@ -187,7 +187,7 @@ class ExportReadingsUseCase {
               row.add(TextCellValue('-'));
             } else {
               final r = rwd.reading;
-              final readingTimeStr = DateFormat('hh:mm a').format(
+              final readingTimeStr = DateFormat('HH:mm').format(
                 DateTime.fromMillisecondsSinceEpoch(r.readingDate, isUtc: true).toLocal(),
               );
 
