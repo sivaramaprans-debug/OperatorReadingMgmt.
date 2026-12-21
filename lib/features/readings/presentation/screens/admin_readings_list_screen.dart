@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -96,18 +97,30 @@ class _AdminReadingsListScreenState
               }
               
               final usecase = ExportReadingsUseCase();
-              bool success = false;
+              String? filePath;
               if (value == 'excel') {
-                success = await usecase.exportToExcel(readingsAsync.value!);
+                filePath = await usecase.exportToExcel(readingsAsync.value!);
               } else if (value == 'pdf') {
-                success = await usecase.exportToPdf(readingsAsync.value!);
+                filePath = await usecase.exportToPdf(readingsAsync.value!);
               }
-              
+
               if (mounted) {
-                if (success) {
+                if (filePath != null) {
+                  final savedPath = filePath;
+                  final fileName = savedPath.split(RegExp(r'[/\\]')).last;
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Export saved successfully.')),
+                    SnackBar(
+                      content: Text('Saved: $fileName'),
+                      duration: const Duration(seconds: 8),
+                      action: SnackBarAction(
+                        label: 'OPEN FILE',
+                        onPressed: () => OpenFilex.open(savedPath),
+                      ),
+                    ),
                   );
+                  try {
+                    await OpenFilex.open(savedPath);
+                  } catch (_) {}
                 } else {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Export was cancelled or failed.')),

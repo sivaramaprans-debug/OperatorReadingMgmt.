@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:excel/excel.dart' hide Border;
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
@@ -40,16 +41,53 @@ class ExportReadingsUseCase {
       if (kIsWeb) {
         return null;
       }
+
+      if (Platform.isAndroid) {
+        // Use Android SAF (Save As) so exported files are saved directly into
+        // user-visible Phone Storage / Downloads and indexed by the system.
+        try {
+          final pickedPath = await FilePicker.saveFile(
+            dialogTitle: 'Save $fileName',
+            fileName: fileName,
+            type: FileType.any,
+            bytes: Uint8List.fromList(bytes),
+          );
+          if (pickedPath == null) {
+            return null; // User cancelled Save dialog
+          }
+
+          // Write a local openable copy so OpenFilex can preview/share immediately
+          Directory? previewDir;
+          try {
+            previewDir = await getExternalStorageDirectory();
+          } catch (_) {}
+          try {
+            previewDir ??= await getTemporaryDirectory();
+          } catch (_) {}
+          if (previewDir != null) {
+            final localPath = '${previewDir.path}/$fileName';
+            await File(localPath).writeAsBytes(bytes);
+            return localPath;
+          }
+          return pickedPath;
+        } catch (e) {
+          debugPrint('FilePicker.saveFile fallback: $e');
+        }
+      }
+
       Directory? dir;
       if (Platform.isAndroid) {
         final downloadDir = Directory('/storage/emulated/0/Download');
         if (await downloadDir.exists()) {
-          dir = downloadDir;
-        } else {
           try {
-            dir = await getExternalStorageDirectory();
+            final testPath = '${downloadDir.path}/$fileName';
+            await File(testPath).writeAsBytes(bytes);
+            return testPath;
           } catch (_) {}
         }
+        try {
+          dir = await getExternalStorageDirectory();
+        } catch (_) {}
       } else {
         try {
           dir = await getDownloadsDirectory();
@@ -267,8 +305,8 @@ class ExportReadingsUseCase {
     }
   }
 
-  /// Exports readings to Excel and saves to Downloads
-  Future<bool> exportToExcel(List<SupabaseReadingWithDetails> readings) async {
+  /// Exports readings to Excel and returns the saved file path (or null if cancelled/failed).
+  Future<String?> exportToExcel(List<SupabaseReadingWithDetails> readings) async {
     try {
       final excel = Excel.createExcel();
       excel.delete('Sheet1');
@@ -391,18 +429,18 @@ class ExportReadingsUseCase {
       }
 
       final bytes = excel.save();
-      if (bytes == null) return false;
+      if (bytes == null) return null;
 
       final fileName = 'Readings_Export_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.xlsx';
-      return (await _saveFile(bytes, fileName)) != null;
+      return await _saveFile(bytes, fileName);
     } catch (e) {
       debugPrint('Export Excel error: $e');
-      return false;
+      return null;
     }
   }
 
-  /// Exports readings to PDF and saves to Downloads
-  Future<bool> exportToPdf(List<SupabaseReadingWithDetails> readings) async {
+  /// Exports readings to PDF and returns the saved file path (or null if cancelled/failed).
+  Future<String?> exportToPdf(List<SupabaseReadingWithDetails> readings) async {
     try {
       final pdf = pw.Document();
 
@@ -532,10 +570,10 @@ class ExportReadingsUseCase {
 
       final bytes = await pdf.save();
       final fileName = 'Readings_Export_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.pdf';
-      return (await _saveFile(bytes, fileName)) != null;
+      return await _saveFile(bytes, fileName);
     } catch (e) {
       debugPrint('Export PDF error: $e');
-      return false;
+      return null;
     }
   }
 

@@ -79,6 +79,271 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
   DateTime? _lastHeatDateTime;
   bool _isLoadingLastHeat = false;
 
+  Future<TimeOfDay?> _showHeat24HrTimePicker(BuildContext context) async {
+    final now = DateTime.now();
+    final twelveHoursAgo = now.subtract(const Duration(hours: 12));
+    final maxAllowed = now.add(const Duration(minutes: 30));
+
+    DateTime resolveCandidateDate(int hour) {
+      if (_lastHeatDateTime != null &&
+          _lastHeatDateTime!.hour >= 20 &&
+          hour < 6 &&
+          _selectedDate.year == _lastHeatDateTime!.year &&
+          _selectedDate.month == _lastHeatDateTime!.month &&
+          _selectedDate.day == _lastHeatDateTime!.day) {
+        return DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day).add(const Duration(days: 1));
+      }
+      return DateTime(_selectedDate.year, _selectedDate.month, _selectedDate.day);
+    }
+
+    bool isHourAllowed(int hour) {
+      final base = resolveCandidateDate(hour);
+      final hourStart = DateTime(base.year, base.month, base.day, hour, 0);
+      final hourEnd = DateTime(base.year, base.month, base.day, hour, 59);
+      if (hourStart.isAfter(maxAllowed)) return false;
+      if (hourEnd.isBefore(twelveHoursAgo)) return false;
+      if (_lastHeatDateTime != null && hourEnd.isBefore(_lastHeatDateTime!)) return false;
+      return true;
+    }
+
+    bool isExactAllowed(int hour, int minute) {
+      final base = resolveCandidateDate(hour);
+      final dt = DateTime(base.year, base.month, base.day, hour, minute);
+      if (dt.isAfter(maxAllowed)) return false;
+      if (dt.isBefore(twelveHoursAgo)) return false;
+      if (_lastHeatDateTime != null && dt.isBefore(_lastHeatDateTime!)) return false;
+      return true;
+    }
+
+    String hourLabel(int h) {
+      final h24 = h.toString().padLeft(2, '0');
+      if (h == 0) return '$h24  (12 Midnight)';
+      if (h == 12) return '$h24  (12 Noon)';
+      if (h < 12) return '$h24  ($h AM)';
+      return '$h24  (${h - 12} PM)';
+    }
+
+    int selHour = _selectedTime.hour;
+    int selMin = _selectedTime.minute;
+    if (!isExactAllowed(selHour, selMin)) {
+      selHour = now.hour;
+      selMin = now.minute;
+      if (!isExactAllowed(selHour, selMin)) {
+        for (int h = 23; h >= 0; h--) {
+          if (isHourAllowed(h)) {
+            for (int m = 59; m >= 0; m--) {
+              if (isExactAllowed(h, m)) {
+                selHour = h;
+                selMin = m;
+                break;
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    final hourCtrl = ScrollController(
+      initialScrollOffset: (selHour * 44.0 - 88.0).clamp(0.0, 24 * 44.0),
+    );
+    final minCtrl = ScrollController(
+      initialScrollOffset: (selMin * 40.0 - 80.0).clamp(0.0, 60 * 40.0),
+    );
+
+    final result = await showDialog<TimeOfDay>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final validExact = isExactAllowed(selHour, selMin);
+          return AlertDialog(
+            titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+            contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Select Heat Time (24-Hr)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                Text(
+                  _lastHeatDateTime != null
+                      ? 'Allowed: After ${DateFormat('HH:mm').format(_lastHeatDateTime!)} & within last 12 hrs'
+                      : 'Allowed: Within last 12 hrs (24-hour clock)',
+                  style: TextStyle(fontSize: 12, color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 340,
+              height: 310,
+              child: Column(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryContainer.withOpacity(0.45),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.schedule_rounded, size: 18, color: AppColors.primary),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${hourLabel(selHour).split('  ').first}:${selMin.toString().padLeft(2, '0')} hrs  (${selHour == 0 ? '12:${selMin.toString().padLeft(2, '0')} AM' : selHour == 12 ? '12:${selMin.toString().padLeft(2, '0')} PM' : selHour < 12 ? '$selHour:${selMin.toString().padLeft(2, '0')} AM' : '${selHour - 12}:${selMin.toString().padLeft(2, '0')} PM'})',
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        // Hour List
+                        Expanded(
+                          flex: 3,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              border: Border.all(color: Colors.grey.shade300),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: ListView.builder(
+                              controller: hourCtrl,
+                              itemExtent: 44,
+                              itemCount: 24,
+                              itemBuilder: (_, h) {
+                                final allowed = isHourAllowed(h);
+                                final isSel = h == selHour;
+                                return InkWell(
+                                  onTap: allowed
+                                      ? () {
+                                          setModalState(() {
+                                            selHour = h;
+                                            if (!isExactAllowed(selHour, selMin)) {
+                                              for (int m = 0; m < 60; m++) {
+                                                if (isExactAllowed(selHour, m)) {
+                                                  selMin = m;
+                                                  break;
+                                                }
+                                              }
+                                            }
+                                          });
+                                        }
+                                      : null,
+                                  child: Container(
+                                    alignment: Alignment.centerLeft,
+                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                    color: isSel
+                                        ? AppColors.primary
+                                        : (!allowed
+                                            ? Theme.of(ctx).colorScheme.surfaceContainerHighest.withOpacity(0.45)
+                                            : null),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            hourLabel(h),
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: isSel ? FontWeight.bold : FontWeight.w500,
+                                              color: isSel
+                                                  ? Colors.white
+                                                  : (!allowed
+                                                      ? Theme.of(ctx).colorScheme.onSurface.withOpacity(0.35)
+                                                      : Theme.of(ctx).colorScheme.onSurface),
+                                            ),
+                                          ),
+                                        ),
+                                        if (!allowed)
+                                          Icon(Icons.lock_outline_rounded, size: 13, color: Colors.grey.shade400),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        // Minute List
+                        Expanded(
+                          flex: 2,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              border: Border.all(color: Colors.grey.shade300),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: ListView.builder(
+                              controller: minCtrl,
+                              itemExtent: 40,
+                              itemCount: 60,
+                              itemBuilder: (_, m) {
+                                final allowed = isExactAllowed(selHour, m);
+                                final isSel = m == selMin;
+                                return InkWell(
+                                  onTap: allowed
+                                      ? () => setModalState(() => selMin = m)
+                                      : null,
+                                  child: Container(
+                                    alignment: Alignment.center,
+                                    color: isSel
+                                        ? AppColors.primary
+                                        : (!allowed
+                                            ? Theme.of(ctx).colorScheme.surfaceContainerHighest.withOpacity(0.45)
+                                            : null),
+                                    child: Text(
+                                      ':${m.toString().padLeft(2, '0')}',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: isSel ? FontWeight.bold : FontWeight.w500,
+                                        color: isSel
+                                            ? Colors.white
+                                            : (!allowed
+                                                ? Theme.of(ctx).colorScheme.onSurface.withOpacity(0.35)
+                                                : Theme.of(ctx).colorScheme.onSurface),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!validExact)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        'Selected minute is outside the allowed window.',
+                        style: TextStyle(color: Colors.red.shade700, fontSize: 11, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+                onPressed: validExact ? () => Navigator.pop(ctx, TimeOfDay(hour: selHour, minute: selMin)) : null,
+                child: const Text('Confirm Time'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    hourCtrl.dispose();
+    minCtrl.dispose();
+    return result;
+  }
+
   Future<void> _loadLastHeatForDevice(String deviceId) async {
     setState(() => _isLoadingLastHeat = true);
     try {
@@ -411,32 +676,110 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
           _selectedTime.hour,
           _selectedTime.minute,
         );
-      } else if (selectedDateTime.isBefore(_lastHeatDateTime!)) {
+      }
+
+      final nowCheck = DateTime.now();
+      final twelveHoursAgo = nowCheck.subtract(const Duration(hours: 12));
+      final isBeforePrevHeat = selectedDateTime.isBefore(_lastHeatDateTime!);
+      final isOlderThan12Hrs = selectedDateTime.isBefore(twelveHoursAgo);
+
+      if (isBeforePrevHeat || isOlderThan12Hrs) {
+        // Check if adding +12 hours (e.g. 08:00 -> 20:00) resolves an accidental morning selection
+        if (_selectedTime.hour < 12) {
+          final shiftedDt = selectedDateTime.add(const Duration(hours: 12));
+          final shiftedValid = !shiftedDt.isBefore(_lastHeatDateTime!) &&
+              !shiftedDt.isBefore(twelveHoursAgo) &&
+              !shiftedDt.isAfter(nowCheck.add(const Duration(minutes: 30)));
+          if (shiftedValid) {
+            if (!mounted) return;
+            final newHour = _selectedTime.hour + 12;
+            final newHStr = '${newHour.toString().padLeft(2, '0')}:${_selectedTime.minute.toString().padLeft(2, '0')}';
+            final oldHStr = '${_selectedTime.hour.toString().padLeft(2, '0')}:${_selectedTime.minute.toString().padLeft(2, '0')}';
+            final pmHour = newHour > 12 ? newHour - 12 : 12;
+            final pmLabel = '$pmHour:${_selectedTime.minute.toString().padLeft(2, '0')} PM';
+
+            final switchToEvening = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                icon: const Icon(Icons.access_time_filled_rounded, size: 38, color: Colors.orange),
+                title: Text('Did you mean $newHStr ($pmLabel)?'),
+                content: Text(
+                  'You selected $oldHStr (Morning), which is '
+                  '${isBeforePrevHeat ? 'earlier than Previous Heat #${_lastHeatReading?.heatNumber} (${DateFormat('dd MMM, HH:mm').format(_lastHeatDateTime!)})' : 'more than 12 hours ago'}.\n\n'
+                  'Switch time to $newHStr ($pmLabel)?',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Change Time'),
+                  ),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: Text('Use $newHStr ($pmLabel)'),
+                  ),
+                ],
+              ),
+            );
+            if (switchToEvening == true && mounted) {
+              setState(() => _selectedTime = TimeOfDay(hour: newHour, minute: _selectedTime.minute));
+              SnackbarHelper.showInfo(context, 'Time updated to $newHStr ($pmLabel). Tap Submit again to confirm.');
+            }
+            return;
+          }
+        }
+
+        // Hard block: Heat reading cannot be before previous heat or > 12 hours old
         if (!mounted) return;
-        final confirmTime = await showDialog<bool>(
+        await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            icon: const Icon(Icons.warning_amber_rounded, size: 36, color: Colors.orange),
-            title: const Text('Reading Time Warning'),
+            icon: const Icon(Icons.block_rounded, size: 38, color: Colors.red),
+            title: const Text('Invalid Heat Reading Time'),
             content: Text(
-              'Selected Reading Time (${DateFormat('dd MMM yyyy, HH:mm').format(selectedDateTime)}) '
-              'is earlier than the previous Heat #${_lastHeatReading?.heatNumber} '
-              '(${DateFormat('dd MMM yyyy, HH:mm').format(_lastHeatDateTime!)}).\n\n'
-              'Please check the 24-hour time (e.g. 00:05 Midnight vs 12:05 Noon) or advance the date.',
+              isBeforePrevHeat
+                  ? 'Selected time (${DateFormat('dd MMM yyyy, HH:mm').format(selectedDateTime)}) '
+                      'cannot be earlier than Previous Heat #${_lastHeatReading?.heatNumber} '
+                      '(${DateFormat('dd MMM yyyy, HH:mm').format(_lastHeatDateTime!)}).\n\n'
+                      'Please select the correct 24-hour time (e.g. 20:00 for 8 PM).'
+                  : 'Selected time (${DateFormat('dd MMM yyyy, HH:mm').format(selectedDateTime)}) '
+                      'is more than 12 hours earlier than the current time (${DateFormat('HH:mm').format(nowCheck)}).\n\n'
+                      'Operators cannot enter Heat readings more than 12 hours in the past. Please check the 24-hour time (e.g. 20:00 for 8 PM).',
             ),
             actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Check Time'),
-              ),
               ElevatedButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Submit Anyway'),
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Fix Time'),
               ),
             ],
           ),
         );
-        if (confirmTime != true) return;
+        return;
+      }
+    } else if (_readingType == 'heat') {
+      // Even if no previous heat exists, still prevent >12 hours old heat time
+      final nowCheck = DateTime.now();
+      if (selectedDateTime.isBefore(nowCheck.subtract(const Duration(hours: 12)))) {
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            icon: const Icon(Icons.block_rounded, size: 38, color: Colors.red),
+            title: const Text('Invalid Heat Reading Time'),
+            content: Text(
+              'Selected time (${DateFormat('dd MMM yyyy, HH:mm').format(selectedDateTime)}) '
+              'is more than 12 hours in the past (${DateFormat('HH:mm').format(nowCheck)} now).\n\n'
+              'Please select a valid 24-hour time (e.g. 20:00 for 8 PM).',
+            ),
+            actions: [
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Fix Time'),
+              ),
+            ],
+          ),
+        );
+        return;
       }
     }
 
@@ -941,16 +1284,18 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
                     title: const Text('Time'),
                     subtitle: Text(_formatTimeDisplay(_selectedTime)),
                     onTap: () async {
-                      final picked = await showTimePicker(
-                        context: context,
-                        initialTime: _selectedTime,
-                        builder: (context, child) {
-                          return MediaQuery(
-                            data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
-                            child: child!,
-                          );
-                        },
-                      );
+                      final picked = _readingType == 'heat'
+                          ? await _showHeat24HrTimePicker(context)
+                          : await showTimePicker(
+                              context: context,
+                              initialTime: _selectedTime,
+                              builder: (context, child) {
+                                return MediaQuery(
+                                  data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+                                  child: child!,
+                                );
+                              },
+                            );
                       if (picked != null) {
                         var finalPicked = picked;
                         if (_readingType == 'heat' && _lastHeatDateTime != null) {
