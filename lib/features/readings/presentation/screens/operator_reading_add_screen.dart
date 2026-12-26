@@ -10,7 +10,9 @@ import '../../../../shared/widgets/form_container.dart';
 import '../../../../shared/widgets/snackbar_helper.dart';
 import '../../../../core/utils/app_date_utils.dart';
 import '../../../../core/utils/reading_calculation_utils.dart';
+import '../../../../core/utils/whatsapp_share_helper.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../database/repositories/supabase_meter_replacement_repository.dart';
 import '../../../auth/presentation/notifiers/auth_notifier.dart';
 import '../notifiers/operator_readings_notifier.dart';
 import '../notifiers/reading_form_notifier.dart';
@@ -959,7 +961,32 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
         readingType: _readingType,
         heatOrSlot: (_readingType == 'heat' || _readingType == 'tod') ? finalHeat : '',
       );
-      context.pop();
+      if (WhatsAppShareHelper.isSmsHeatReading(
+        deviceName: device.name,
+        requiresHeatDay: device.requiresHeatDay,
+        readingType: _readingType,
+      )) {
+        List<SupabaseMeterReplacement> replacements = const [];
+        try {
+          replacements = await ref.read(allMeterReplacementsProvider.future);
+        } catch (_) {}
+        if (mounted) {
+          final waMsg = WhatsAppShareHelper.buildSmsHeatMessage(
+            device: device,
+            heatNumber: finalHeat,
+            readingDateTime: selectedDateTime,
+            currentValues: values,
+            prevReading: prevForDup,
+            replacements: replacements,
+          );
+          await WhatsAppShareHelper.openWhatsAppWithFallback(
+            context,
+            message: waMsg,
+            deviceTitle: WhatsAppShareHelper.formatSmsDeviceTitle(device.name),
+          );
+        }
+      }
+      if (mounted) context.pop();
     } else if (state.error != null) {
       SnackbarHelper.showError(context, state.error!);
     }

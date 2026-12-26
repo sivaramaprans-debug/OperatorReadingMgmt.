@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
+import '../../../../core/utils/whatsapp_share_helper.dart';
 import '../../../../database/supabase_providers.dart';
+import '../../../../database/repositories/supabase_meter_replacement_repository.dart';
 import '../../../../database/repositories/supabase_readings_repository.dart';
 import '../../../../database/repositories/supabase_devices_repository.dart';
 import '../../../../shared/widgets/app_button.dart';
@@ -313,8 +315,44 @@ class _OperatorReadingEditScreenState extends ConsumerState<OperatorReadingEditS
           readingType: _readingType,
           heatOrSlot: (_readingType == 'heat' || _readingType == 'tod') ? normalizedHeat : '',
         );
+        final dev = _device;
+        if (dev != null &&
+            WhatsAppShareHelper.isSmsHeatReading(
+              deviceName: dev.name,
+              requiresHeatDay: dev.requiresHeatDay,
+              readingType: _readingType,
+            )) {
+          SupabaseReading? prevForShare;
+          List<SupabaseMeterReplacement> replacements = const [];
+          try {
+            prevForShare = await ref.read(supabaseReadingsRepoProvider).getPreviousReading(
+              deviceId: r.deviceId,
+              readingType: _readingType,
+              readingDateMs: r.readingDate,
+              heatNumber: normalizedHeat,
+              excludeReadingId: widget.readingId,
+            );
+            replacements = await ref.read(allMeterReplacementsProvider.future);
+          } catch (_) {}
+          if (mounted) {
+            final readingDt = DateTime.fromMillisecondsSinceEpoch(r.readingDate, isUtc: true).toLocal();
+            final waMsg = WhatsAppShareHelper.buildSmsHeatMessage(
+              device: dev,
+              heatNumber: normalizedHeat,
+              readingDateTime: readingDt,
+              currentValues: values,
+              prevReading: prevForShare,
+              replacements: replacements,
+            );
+            await WhatsAppShareHelper.promptSendUpdatedReport(
+              context,
+              message: waMsg,
+              deviceTitle: WhatsAppShareHelper.formatSmsDeviceTitle(dev.name),
+            );
+          }
+        }
       }
-      context.pop(true);
+      if (mounted) context.pop(true);
     } else if (state.error != null) {
       SnackbarHelper.showError(context, state.error!);
     }
