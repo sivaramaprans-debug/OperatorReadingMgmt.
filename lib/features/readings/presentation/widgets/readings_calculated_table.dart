@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/reading_calculation_utils.dart';
+import '../../../../database/repositories/supabase_meter_replacement_repository.dart';
 import '../../../../database/repositories/supabase_readings_repository.dart';
 import '../../../../database/supabase_providers.dart';
 import '../../../../routing/route_paths.dart';
@@ -134,7 +135,10 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
     }
   }
 
-  Map<String, Map<String, double?>> _buildDifferenceMap() {
+  ({
+    Map<String, Map<String, double?>> diffs,
+    Map<String, Map<String, double?>> consumptions,
+  }) _buildDifferenceMap(List<SupabaseMeterReplacement> allReplacements) {
     final dayReadings = widget.readings
         .where((r) => r.readingType == 'day' || r.readingType == 'standard')
         .toList()
@@ -162,44 +166,67 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
     // The calculation chain is: 6-10 am, 10 am- 6 pm, 6pm to 10 pm, 10 pm to 6 am
     final todCalcReadings = todReadings.where((r) => getTodPeriod(r) != '12_noon').toList();
 
-    final result = <String, Map<String, double?>>{};
+    final diffResult = <String, Map<String, double?>>{};
+    final consResult = <String, Map<String, double?>>{};
+    final dayFactorsJson = jsonEncode(widget.dayUnitFactors);
+    final heatFactorsJson = jsonEncode(widget.heatUnitFactors);
 
-    void computeDiffs(List<SupabaseReading> sorted) {
+    void computeDiffs(List<SupabaseReading> sorted, String rType) {
       for (int i = 0; i < sorted.length; i++) {
         final cur = sorted[i];
         final curVals = _parseValues(cur.readingValues);
         final diffMap = <String, double?>{};
+        final consMap = <String, double?>{};
 
         if (i == 0) {
           for (final u in widget.matrixUnits) {
             diffMap[u] = null;
+            consMap[u] = null;
           }
         } else {
-          final prevVals = _parseValues(sorted[i - 1].readingValues);
+          final prev = sorted[i - 1];
+          final prevVals = _parseValues(prev.readingValues);
+          final devReps = allReplacements.where((rep) => rep.deviceId == cur.deviceId).toList();
           for (final u in widget.matrixUnits) {
             if (curVals.containsKey(u) && prevVals.containsKey(u)) {
-              diffMap[u] = ReadingCalculationUtils.calculateDifference(curVals[u]!, prevVals[u]!);
+              final calc = ReadingCalculationUtils.calculateReadingConsumption(
+                currentReading: curVals[u]!,
+                currentDateMs: cur.readingDate,
+                prevReading: prevVals[u]!,
+                prevDateMs: prev.readingDate,
+                unit: u,
+                readingType: rType,
+                currentDeviceMf: 1.0,
+                dayUnitFactorsJson: dayFactorsJson,
+                heatUnitFactorsJson: heatFactorsJson,
+                replacements: devReps,
+              );
+              diffMap[u] = calc.diff;
+              consMap[u] = calc.consumption;
             } else {
               diffMap[u] = null;
+              consMap[u] = null;
             }
           }
         }
-        result[cur.id] = diffMap;
+        diffResult[cur.id] = diffMap;
+        consResult[cur.id] = consMap;
       }
     }
 
-    computeDiffs(dayReadings);
-    computeDiffs(heatReadings);
-    computeDiffs(todCalcReadings);
+    computeDiffs(dayReadings, 'day');
+    computeDiffs(heatReadings, 'heat');
+    computeDiffs(todCalcReadings, 'tod');
 
     // Any 12 noon readings get null differences
     for (final r in todReadings) {
-      if (getTodPeriod(r) == '12_noon' && !result.containsKey(r.id)) {
-        result[r.id] = {for (final u in widget.matrixUnits) u: null};
+      if (getTodPeriod(r) == '12_noon' && !diffResult.containsKey(r.id)) {
+        diffResult[r.id] = {for (final u in widget.matrixUnits) u: null};
+        consResult[r.id] = {for (final u in widget.matrixUnits) u: null};
       }
     }
 
-    return result;
+    return (diffs: diffResult, consumptions: consResult);
   }
 
   static const double _colW = 90.0;
@@ -537,7 +564,10 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final diffMap = _buildDifferenceMap();
+    final allReplacements = ref.watch(allMeterReplacementsProvider).valueOrNull ?? [];
+    final calcResult = _buildDifferenceMap(allReplacements);
+    final diffMap = calcResult.diffs;
+    final consMap = calcResult.consumptions;
 
     var displayReadings = List<SupabaseReading>.from(widget.readings);
     if (widget.filterOperatorId != null) {
@@ -924,6 +954,8 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
                             onTap: () => _copySingleColumn(
                               '$u Consumption',
                               displayReadings.map((r) {
+                                final c = consMap[r.id]?[u];
+                                if (c != null) return c.toStringAsFixed(2);
                                 final diff = diffMap[r.id]?[u];
                                 final mf = (r.readingType == 'heat' ? widget.heatUnitFactors : widget.dayUnitFactors)[u] ?? 1.0;
                                 return diff != null ? (diff * mf).toStringAsFixed(2) : '';
@@ -953,14 +985,15 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
                       final values = _parseValues(r.readingValues);
                       final isHeat = r.readingType == 'heat';
                       final diffs = diffMap[r.id] ?? {};
+                      final consRow = consMap[r.id] ?? {};
                       final factors = isHeat ? widget.heatUnitFactors : widget.dayUnitFactors;
 
                       final kwhDiff = diffs['KWH'] ?? diffs['kwh'];
                       final kvahDiff = diffs['KVAH'] ?? diffs['kvah'];
                       final kwhMf = factors['KWH'] ?? factors['kwh'] ?? 1.0;
                       final kvahMf = factors['KVAH'] ?? factors['kvah'] ?? 1.0;
-                      final kwhCons = kwhDiff != null ? kwhDiff * kwhMf : null;
-                      final kvahCons = kvahDiff != null ? kvahDiff * kvahMf : null;
+                      final kwhCons = consRow['KWH'] ?? consRow['kwh'] ?? (kwhDiff != null ? kwhDiff * kwhMf : null);
+                      final kvahCons = consRow['KVAH'] ?? consRow['kvah'] ?? (kvahDiff != null ? kvahDiff * kvahMf : null);
                       final calculatedPf = (kwhCons != null && kvahCons != null && kvahCons > 0)
                           ? (kwhCons / kvahCons)
                           : null;
@@ -1101,7 +1134,7 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
 
                               final diff = diffs[u];
                               final mf = factors[u] ?? 1.0;
-                              final consumption = diff != null ? diff * mf : null;
+                              final consumption = consRow[u] ?? (diff != null ? diff * mf : null);
 
                               final diffStr = diff != null ? diff.toStringAsFixed(2) : '—';
                               final consStr = consumption != null

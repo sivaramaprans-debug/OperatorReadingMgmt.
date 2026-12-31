@@ -105,5 +105,47 @@ void main() {
       expect(res.consumption, 1750.0);
       expect(res.factor, 25.0);
     });
+
+    test('handles Cooler DD 2 replacement where new meter drops below old meter', () {
+      final coolerRep = SupabaseMeterReplacement(
+        id: 'cooler-rep',
+        deviceId: 'cooler-dd-2',
+        replacementDate: 1798561800000, // 29 Dec 22:00
+        businessDayMs: 1798482600000,
+        oldMeterFinalValues: jsonEncode({'KWH': 65815.1}),
+        oldMeterFactors: jsonEncode({'KWH': 1.0}),
+        newMeterInitialValues: jsonEncode({'KWH': 0.01}),
+        newMeterFactors: jsonEncode({'KWH': 1.0}),
+        createdAt: 1798692558749,
+      );
+
+      final resDec30 = ReadingCalculationUtils.calculateReadingConsumption(
+        currentReading: 7.34,
+        currentDateMs: 1798597800000, // 30 Dec 08:00
+        prevReading: 65734.8,
+        prevDateMs: 1798513671805, // 29 Dec 08:37
+        unit: 'KWH',
+        currentDeviceMf: 1.0,
+        dayUnitFactorsJson: jsonEncode({'KWH': 1.0}),
+        heatUnitFactorsJson: '{}',
+        replacements: [coolerRep],
+      );
+      expect(resDec30.diff, closeTo(87.63, 0.001));
+      expect(resDec30.consumption, closeTo(87.63, 0.001));
+
+      final resDec31 = ReadingCalculationUtils.calculateReadingConsumption(
+        currentReading: 241.0,
+        currentDateMs: 1798693237990, // 31 Dec 10:30
+        prevReading: 7.34,
+        prevDateMs: 1798597800000, // 30 Dec 08:00
+        unit: 'KWH',
+        currentDeviceMf: 1.0,
+        dayUnitFactorsJson: jsonEncode({'KWH': 1.0}),
+        heatUnitFactorsJson: '{}',
+        replacements: [coolerRep],
+      );
+      expect(resDec31.diff, closeTo(233.66, 0.001));
+      expect(resDec31.consumption, closeTo(233.66, 0.001));
+    });
   });
 }

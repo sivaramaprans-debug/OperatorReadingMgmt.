@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../database/supabase_providers.dart';
 import '../../../../database/repositories/supabase_devices_repository.dart';
 import '../../../../routing/route_paths.dart';
 import '../widgets/meter_replacement_dialog.dart';
@@ -234,6 +236,90 @@ class _AdminDeviceDetailScreenState extends ConsumerState<AdminDeviceDetailScree
                 }),
               ),
             ],
+            const SizedBox(height: 24),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Meter Replacement History', style: theme.textTheme.titleMedium),
+            ),
+            const SizedBox(height: 8),
+            Consumer(
+              builder: (context, ref, _) {
+                final repsAsync = ref.watch(allMeterReplacementsProvider);
+                return repsAsync.when(
+                  loading: () => const Center(child: Padding(padding: EdgeInsets.all(12), child: CircularProgressIndicator())),
+                  error: (e, _) => Text('Failed to load replacements: $e'),
+                  data: (allReps) {
+                    final devReps = allReps
+                        .where((r) => r.deviceId == device.id)
+                        .toList()
+                      ..sort((a, b) => b.replacementDate.compareTo(a.replacementDate));
+                    if (devReps.isEmpty) {
+                      return const Card(
+                        child: Padding(
+                          padding: EdgeInsets.all(14),
+                          child: Text('No meter replacements recorded for this device.'),
+                        ),
+                      );
+                    }
+                    final fmt = DateFormat('dd MMM yyyy, HH:mm');
+                    return Column(
+                      children: devReps.map((rep) {
+                        final repDt = DateTime.fromMillisecondsSinceEpoch(rep.replacementDate, isUtc: true).toLocal();
+                        final oldStr = rep.parsedOldFinalValues.entries
+                            .map((e) => '${e.key}: ${e.value}')
+                            .join(', ');
+                        final newStr = rep.parsedNewInitialValues.entries
+                            .map((e) => '${e.key}: ${e.value}')
+                            .join(', ');
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: ListTile(
+                            leading: const Icon(Icons.swap_horiz_rounded, color: Colors.orange),
+                            title: Text(fmt.format(repDt), style: const TextStyle(fontWeight: FontWeight.w600)),
+                            subtitle: Text(
+                              'Old Final: $oldStr\nNew Initial: $newStr'
+                              '${rep.notes.isNotEmpty ? '\nNote: ${rep.notes}' : ''}',
+                            ),
+                            isThreeLine: true,
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+                              tooltip: 'Delete Replacement Record',
+                              onPressed: () async {
+                                final ok = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('Delete Meter Replacement?'),
+                                    content: Text(
+                                      'Remove the meter replacement dated ${fmt.format(repDt)}?\n\n'
+                                      'Only delete this if it was entered by mistake or duplicated.',
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(ctx, false),
+                                        child: const Text('Cancel'),
+                                      ),
+                                      ElevatedButton(
+                                        style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+                                        onPressed: () => Navigator.pop(ctx, true),
+                                        child: const Text('Delete'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (ok == true) {
+                                  await ref.read(supabaseMeterReplacementRepoProvider).delete(rep.id);
+                                  ref.invalidate(allMeterReplacementsProvider);
+                                }
+                              },
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    );
+                  },
+                );
+              },
+            ),
             const SizedBox(height: 16),
             Align(
               alignment: Alignment.centerLeft,

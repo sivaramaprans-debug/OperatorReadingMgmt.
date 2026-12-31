@@ -305,11 +305,91 @@ class ExportReadingsUseCase {
     }
   }
 
+  ({
+    Map<String, Map<String, double?>> diffMap,
+    Map<String, Map<String, double?>> consMap,
+  }) _computeDeviceDiffsAndConsumptions({
+    required List<SupabaseReadingWithDetails> deviceReadings,
+    required List<String> allUnits,
+    required Map<String, List<SupabaseMeterReplacement>> repsByDevice,
+  }) {
+    final daySorted = deviceReadings
+        .where((r) => r.reading.readingType == 'day' || r.reading.readingType == 'standard')
+        .toList()
+      ..sort((a, b) => a.reading.readingDate.compareTo(b.reading.readingDate));
+
+    final heatSorted = deviceReadings
+        .where((r) => r.reading.readingType == 'heat')
+        .toList()
+      ..sort((a, b) => a.reading.readingDate.compareTo(b.reading.readingDate));
+
+    final todSorted = deviceReadings
+        .where((r) {
+          if (r.reading.readingType != 'tod') return false;
+          final h = r.reading.heatNumber.toLowerCase();
+          final dt = DateTime.fromMillisecondsSinceEpoch(r.reading.readingDate, isUtc: true).toLocal();
+          return !h.contains('12') && dt.hour != 12;
+        })
+        .toList()
+      ..sort((a, b) => a.reading.readingDate.compareTo(b.reading.readingDate));
+
+    final diffMap = <String, Map<String, double?>>{};
+    final consMap = <String, Map<String, double?>>{};
+
+    void calcGroupDiff(List<SupabaseReadingWithDetails> group, String rType) {
+      for (int i = 0; i < group.length; i++) {
+        final cur = group[i];
+        final prev = i > 0 ? group[i - 1] : null;
+        final curVals = _parseValues(cur.reading.readingValues);
+        final prevVals = prev != null ? _parseValues(prev.reading.readingValues) : <String, double>{};
+        final devReps = repsByDevice[cur.reading.deviceId] ?? const [];
+
+        final dMap = <String, double?>{};
+        final cMap = <String, double?>{};
+        for (final u in allUnits) {
+          if (curVals.containsKey(u)) {
+            if (prev != null && prevVals.containsKey(u)) {
+              final res = ReadingCalculationUtils.calculateReadingConsumption(
+                currentReading: curVals[u]!,
+                currentDateMs: cur.reading.readingDate,
+                prevReading: prevVals[u]!,
+                prevDateMs: prev.reading.readingDate,
+                unit: u,
+                readingType: rType,
+                currentDeviceMf: cur.deviceMf,
+                dayUnitFactorsJson: cur.deviceDayUnitFactors,
+                heatUnitFactorsJson: cur.deviceHeatUnitFactors,
+                replacements: devReps,
+              );
+              dMap[u] = res.diff;
+              cMap[u] = res.consumption;
+            } else {
+              dMap[u] = null;
+              cMap[u] = null;
+            }
+          }
+        }
+        diffMap[cur.reading.id] = dMap;
+        consMap[cur.reading.id] = cMap;
+      }
+    }
+
+    calcGroupDiff(daySorted, 'day');
+    calcGroupDiff(heatSorted, 'heat');
+    calcGroupDiff(todSorted, 'tod');
+    return (diffMap: diffMap, consMap: consMap);
+  }
+
   /// Exports readings to Excel and returns the saved file path (or null if cancelled/failed).
   Future<String?> exportToExcel(List<SupabaseReadingWithDetails> readings) async {
     try {
       final excel = Excel.createExcel();
       excel.delete('Sheet1');
+      final allReplacements = await SupabaseMeterReplacementRepository().getAll();
+      final Map<String, List<SupabaseMeterReplacement>> repsByDevice = {};
+      for (final rep in allReplacements) {
+        repsByDevice.putIfAbsent(rep.deviceId, () => []).add(rep);
+      }
 
       final grouped = <String, List<SupabaseReadingWithDetails>>{};
       for (final r in readings) {
@@ -343,51 +423,13 @@ class ExportReadingsUseCase {
         
         sheet.appendRow(headers);
 
-        final daySorted = deviceReadings
-            .where((r) => r.reading.readingType == 'day' || r.reading.readingType == 'standard')
-            .toList()
-          ..sort((a, b) => a.reading.readingDate.compareTo(b.reading.readingDate));
-
-        final heatSorted = deviceReadings
-            .where((r) => r.reading.readingType == 'heat')
-            .toList()
-          ..sort((a, b) => a.reading.readingDate.compareTo(b.reading.readingDate));
-
-        final todSorted = deviceReadings
-            .where((r) {
-              if (r.reading.readingType != 'tod') return false;
-              final h = r.reading.heatNumber.toLowerCase();
-              final dt = DateTime.fromMillisecondsSinceEpoch(r.reading.readingDate, isUtc: true).toLocal();
-              return !h.contains('12') && dt.hour != 12;
-            })
-            .toList()
-          ..sort((a, b) => a.reading.readingDate.compareTo(b.reading.readingDate));
-
-        final diffMap = <String, Map<String, double?>>{};
-        void calcGroupDiff(List<SupabaseReadingWithDetails> group) {
-          for (int i = 0; i < group.length; i++) {
-            final cur = group[i];
-            final prev = i > 0 ? group[i - 1] : null;
-            final curVals = _parseValues(cur.reading.readingValues);
-            final prevVals = prev != null ? _parseValues(prev.reading.readingValues) : <String, double>{};
-
-            final map = <String, double?>{};
-            for (final u in allUnits) {
-              if (curVals.containsKey(u)) {
-                if (prevVals.containsKey(u)) {
-                  map[u] = ReadingCalculationUtils.calculateDifference(curVals[u]!, prevVals[u]!);
-                } else {
-                  map[u] = null;
-                }
-              }
-            }
-            diffMap[cur.reading.id] = map;
-          }
-        }
-
-        calcGroupDiff(daySorted);
-        calcGroupDiff(heatSorted);
-        calcGroupDiff(todSorted);
+        final calc = _computeDeviceDiffsAndConsumptions(
+          deviceReadings: deviceReadings,
+          allUnits: allUnits,
+          repsByDevice: repsByDevice,
+        );
+        final diffMap = calc.diffMap;
+        final consMap = calc.consMap;
 
         for (final rwd in deviceReadings) {
           final r = rwd.reading;
@@ -404,6 +446,7 @@ class ExportReadingsUseCase {
           
           final vals = _parseValues(r.readingValues);
           final diffs = diffMap[r.id] ?? {};
+          final consRow = consMap[r.id] ?? {};
 
           final row = <CellValue?>[
             TextCellValue(dateStr),
@@ -417,7 +460,7 @@ class ExportReadingsUseCase {
             final val = vals[u];
             final diff = diffs[u];
             final mf = factors[u] ?? 1.0;
-            final cons = diff != null ? diff * mf : null;
+            final cons = consRow[u] ?? (diff != null ? diff * mf : null);
 
             row.add(val != null ? DoubleCellValue(val) : TextCellValue('-'));
             row.add(diff != null ? DoubleCellValue(diff) : TextCellValue('-'));
@@ -443,6 +486,11 @@ class ExportReadingsUseCase {
   Future<String?> exportToPdf(List<SupabaseReadingWithDetails> readings) async {
     try {
       final pdf = pw.Document();
+      final allReplacements = await SupabaseMeterReplacementRepository().getAll();
+      final Map<String, List<SupabaseMeterReplacement>> repsByDevice = {};
+      for (final rep in allReplacements) {
+        repsByDevice.putIfAbsent(rep.deviceId, () => []).add(rep);
+      }
 
       final grouped = <String, List<SupabaseReadingWithDetails>>{};
       for (final r in readings) {
@@ -458,51 +506,13 @@ class ExportReadingsUseCase {
         final dayUnits = first.deviceDayMatrix.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
         final allUnits = {...heatUnits, ...dayUnits}.toList();
 
-        final daySorted = deviceReadings
-            .where((r) => r.reading.readingType == 'day' || r.reading.readingType == 'standard')
-            .toList()
-          ..sort((a, b) => a.reading.readingDate.compareTo(b.reading.readingDate));
-
-        final heatSorted = deviceReadings
-            .where((r) => r.reading.readingType == 'heat')
-            .toList()
-          ..sort((a, b) => a.reading.readingDate.compareTo(b.reading.readingDate));
-
-        final todSorted = deviceReadings
-            .where((r) {
-              if (r.reading.readingType != 'tod') return false;
-              final h = r.reading.heatNumber.toLowerCase();
-              final dt = DateTime.fromMillisecondsSinceEpoch(r.reading.readingDate, isUtc: true).toLocal();
-              return !h.contains('12') && dt.hour != 12;
-            })
-            .toList()
-          ..sort((a, b) => a.reading.readingDate.compareTo(b.reading.readingDate));
-
-        final diffMap = <String, Map<String, double?>>{};
-        void calcGroupDiff(List<SupabaseReadingWithDetails> group) {
-          for (int i = 0; i < group.length; i++) {
-            final cur = group[i];
-            final prev = i > 0 ? group[i - 1] : null;
-            final curVals = _parseValues(cur.reading.readingValues);
-            final prevVals = prev != null ? _parseValues(prev.reading.readingValues) : <String, double>{};
-
-            final map = <String, double?>{};
-            for (final u in allUnits) {
-              if (curVals.containsKey(u)) {
-                if (prevVals.containsKey(u)) {
-                  map[u] = ReadingCalculationUtils.calculateDifference(curVals[u]!, prevVals[u]!);
-                } else {
-                  map[u] = null;
-                }
-              }
-            }
-            diffMap[cur.reading.id] = map;
-          }
-        }
-
-        calcGroupDiff(daySorted);
-        calcGroupDiff(heatSorted);
-        calcGroupDiff(todSorted);
+        final calc = _computeDeviceDiffsAndConsumptions(
+          deviceReadings: deviceReadings,
+          allUnits: allUnits,
+          repsByDevice: repsByDevice,
+        );
+        final diffMap = calc.diffMap;
+        final consMap = calc.consMap;
 
         final headers = [
           'Date', 'Time', 'Op', 'Type', 'Heat',
@@ -525,6 +535,7 @@ class ExportReadingsUseCase {
           
           final vals = _parseValues(r.readingValues);
           final diffs = diffMap[r.id] ?? {};
+          final consRow = consMap[r.id] ?? {};
 
           final row = [
             dateStr,
@@ -538,7 +549,7 @@ class ExportReadingsUseCase {
             final val = vals[u];
             final diff = diffs[u];
             final mf = factors[u] ?? 1.0;
-            final cons = diff != null ? diff * mf : null;
+            final cons = consRow[u] ?? (diff != null ? diff * mf : null);
 
             row.add(val != null ? val.toStringAsFixed(1) : '-');
             row.add(diff != null ? diff.toStringAsFixed(1) : '-');
@@ -1341,6 +1352,7 @@ class ExportReadingsUseCase {
         final initVal = initVals?[col.unit] ?? initVals?[col.unit.toLowerCase()];
         final finalVal = finalVals?[col.unit] ?? finalVals?[col.unit.toLowerCase()];
 
+        final devReps = replacementsByDevice[d.id] ?? [];
         final factor = ReadingCalculationUtils.resolveEffectiveFactor(
           readingDateMs: rFinal?.reading.readingDate ?? rInit?.reading.readingDate ?? AppDateUtils.toLocalMidnightUtcMs(finalDate),
           unit: col.unit,
@@ -1348,14 +1360,27 @@ class ExportReadingsUseCase {
           currentDeviceMf: d.multiplicationFactor,
           dayUnitFactorsJson: d.dayUnitFactors,
           heatUnitFactorsJson: d.heatUnitFactors,
-          replacements: replacementsByDevice[d.id] ?? [],
+          replacements: devReps,
         );
 
         double? diff;
-        if (finalVal != null && initVal != null) {
-          diff = ReadingCalculationUtils.calculateDifference(finalVal, initVal);
+        double? consump;
+        if (finalVal != null && initVal != null && rFinal != null && rInit != null) {
+          final calc = ReadingCalculationUtils.calculateReadingConsumption(
+            currentReading: finalVal,
+            currentDateMs: rFinal.reading.readingDate,
+            prevReading: initVal,
+            prevDateMs: rInit.reading.readingDate,
+            unit: col.unit,
+            readingType: 'day',
+            currentDeviceMf: d.multiplicationFactor,
+            dayUnitFactorsJson: d.dayUnitFactors,
+            heatUnitFactorsJson: d.heatUnitFactors,
+            replacements: devReps,
+          );
+          diff = calc.diff;
+          consump = calc.consumption;
         }
-        final consump = diff != null ? diff * factor : null;
 
         if (col.type == _ColumnType.diff) {
           rowDiffMap[col] = diff;
@@ -1950,6 +1975,7 @@ class ExportReadingsUseCase {
         final curVal = vals[col.unit] ?? vals[col.unit.toLowerCase()];
         final prevVal = prevVals?[col.unit] ?? prevVals?[col.unit.toLowerCase()];
 
+        final devReps = replacementsByDevice[d.id] ?? [];
         final factor = ReadingCalculationUtils.resolveEffectiveFactor(
           readingDateMs: rwd.reading.readingDate,
           unit: col.unit,
@@ -1957,14 +1983,27 @@ class ExportReadingsUseCase {
           currentDeviceMf: d.multiplicationFactor,
           dayUnitFactorsJson: d.dayUnitFactors,
           heatUnitFactorsJson: d.heatUnitFactors,
-          replacements: replacementsByDevice[d.id] ?? [],
+          replacements: devReps,
         );
 
         double? diff;
-        if (curVal != null && prevVal != null) {
-          diff = ReadingCalculationUtils.calculateDifference(curVal, prevVal);
+        double? consump;
+        if (curVal != null && prevVal != null && prevRwd != null) {
+          final calc = ReadingCalculationUtils.calculateReadingConsumption(
+            currentReading: curVal,
+            currentDateMs: rwd.reading.readingDate,
+            prevReading: prevVal,
+            prevDateMs: prevRwd.reading.readingDate,
+            unit: col.unit,
+            readingType: 'day',
+            currentDeviceMf: d.multiplicationFactor,
+            dayUnitFactorsJson: d.dayUnitFactors,
+            heatUnitFactorsJson: d.heatUnitFactors,
+            replacements: devReps,
+          );
+          diff = calc.diff;
+          consump = calc.consumption;
         }
-        final consump = diff != null ? diff * factor : null;
 
         switch (col.type) {
           case _ColumnType.reading:
@@ -2063,8 +2102,19 @@ class ExportReadingsUseCase {
         final finalVals = finalRwd != null ? ReadingCalculationUtils.parseValues(finalRwd.reading.readingValues) : null;
         final initVal = initVals?[col.unit] ?? initVals?[col.unit.toLowerCase()];
         final finalVal = finalVals?[col.unit] ?? finalVals?[col.unit.toLowerCase()];
-        if (initVal != null && finalVal != null) {
-          final net = ReadingCalculationUtils.calculateDifference(finalVal, initVal);
+        if (initVal != null && finalVal != null && initRwd != null && finalRwd != null) {
+          final net = ReadingCalculationUtils.calculateReadingConsumption(
+            currentReading: finalVal,
+            currentDateMs: finalRwd.reading.readingDate,
+            prevReading: initVal,
+            prevDateMs: initRwd.reading.readingDate,
+            unit: col.unit,
+            readingType: 'day',
+            currentDeviceMf: col.device.multiplicationFactor,
+            dayUnitFactorsJson: col.device.dayUnitFactors,
+            heatUnitFactorsJson: col.device.heatUnitFactors,
+            replacements: replacementsByDevice[col.device.id] ?? [],
+          ).diff;
           netDiffRow.add(_formatDoubleCell(net));
         } else {
           netDiffRow.add(TextCellValue(''));
@@ -2085,18 +2135,19 @@ class ExportReadingsUseCase {
         final finalVals = finalRwd != null ? ReadingCalculationUtils.parseValues(finalRwd.reading.readingValues) : null;
         final initVal = initVals?[col.unit] ?? initVals?[col.unit.toLowerCase()];
         final finalVal = finalVals?[col.unit] ?? finalVals?[col.unit.toLowerCase()];
-        if (initVal != null && finalVal != null) {
-          final net = ReadingCalculationUtils.calculateDifference(finalVal, initVal);
-          final factor = ReadingCalculationUtils.resolveEffectiveFactor(
-            readingDateMs: AppDateUtils.toLocalMidnightUtcMs(cycleDates.last),
+        if (initVal != null && finalVal != null && initRwd != null && finalRwd != null) {
+          final total = ReadingCalculationUtils.calculateReadingConsumption(
+            currentReading: finalVal,
+            currentDateMs: finalRwd.reading.readingDate,
+            prevReading: initVal,
+            prevDateMs: initRwd.reading.readingDate,
             unit: col.unit,
             readingType: 'day',
             currentDeviceMf: col.device.multiplicationFactor,
             dayUnitFactorsJson: col.device.dayUnitFactors,
             heatUnitFactorsJson: col.device.heatUnitFactors,
             replacements: replacementsByDevice[col.device.id] ?? [],
-          );
-          final total = net * factor;
+          ).consumption;
           totalRow.add(_formatDoubleCell(total));
         } else {
           totalRow.add(TextCellValue(''));
