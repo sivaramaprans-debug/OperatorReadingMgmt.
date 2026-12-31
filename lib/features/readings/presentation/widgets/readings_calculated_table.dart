@@ -53,7 +53,19 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
 
   static bool _isCumulativeUnit(String unit) {
     final u = unit.trim().toUpperCase();
-    return u == 'KWH' || u == 'KWHLT' || u == 'KVAH' || u == 'KVARH';
+    return u == 'KWH' || u == 'KWHLT' || u == 'KVAH' || u == 'KVARH' || u == 'LTRS';
+  }
+
+  static String _formatUnitValue(String unit, double value, {bool commas = false}) {
+    final u = unit.trim().toUpperCase();
+    if (u == 'PF') return value.toStringAsFixed(3);
+    if (u == 'LTRS') {
+      final clean = value.abs() < 0.0005 ? 0.0 : value;
+      return commas
+          ? NumberFormat('#,##0.###').format(clean)
+          : double.parse(clean.toStringAsFixed(3)).toString();
+    }
+    return commas ? NumberFormat('#,##0.##').format(value) : value.toStringAsFixed(2);
   }
 
   static bool _isMfUnit(String unit) {
@@ -462,7 +474,26 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
   static Widget _dividerV() => Container(width: 1, color: Colors.grey.withOpacity(0.2));
   static Widget _dividerH() => Divider(height: 1, color: Colors.grey.withOpacity(0.2));
 
-  void _copySelectedRowsForExcel(List<SupabaseReading> displayReadings, Map<String, Map<String, double?>> diffMap) {
+  double? _calculatePfForReading(
+    SupabaseReading r,
+    Map<String, double?> diffs,
+    Map<String, double?> consRow,
+  ) {
+    final factors = r.readingType == 'heat' ? widget.heatUnitFactors : widget.dayUnitFactors;
+    final kwhDiff = diffs['KWH'] ?? diffs['kwh'];
+    final kvahDiff = diffs['KVAH'] ?? diffs['kvah'];
+    final kwhMf = factors['KWH'] ?? factors['kwh'] ?? 1.0;
+    final kvahMf = factors['KVAH'] ?? factors['kvah'] ?? 1.0;
+    final kwhCons = consRow['KWH'] ?? consRow['kwh'] ?? (kwhDiff != null ? kwhDiff * kwhMf : null);
+    final kvahCons = consRow['KVAH'] ?? consRow['kvah'] ?? (kvahDiff != null ? kvahDiff * kvahMf : null);
+    return (kwhCons != null && kvahCons != null && kvahCons > 0) ? (kwhCons / kvahCons) : null;
+  }
+
+  void _copySelectedRowsForExcel(
+    List<SupabaseReading> displayReadings,
+    Map<String, Map<String, double?>> diffMap,
+    Map<String, Map<String, double?>> consMap,
+  ) {
     if (_selectedReadingIds.isEmpty) return;
 
     final selectedRows = displayReadings.where((r) => _selectedReadingIds.contains(r.id)).toList();
@@ -506,7 +537,9 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
       final values = _parseValues(r.readingValues);
       final isHeat = r.readingType == 'heat';
       final diffs = diffMap[r.id] ?? {};
+      final consRow = consMap[r.id] ?? {};
       final factors = isHeat ? widget.heatUnitFactors : widget.dayUnitFactors;
+      final calculatedPf = _calculatePfForReading(r, diffs, consRow);
 
       final rowCells = <String>[];
       if (widget.showOperatorColumn) {
@@ -524,7 +557,8 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
         final isCum = _isCumulativeUnit(u);
         final isMf = _isMfUnit(u);
         final rawVal = values[u];
-        final valStr = rawVal != null ? rawVal.toStringAsFixed(2) : '';
+        final effectiveVal = (u.toUpperCase() == 'PF' && calculatedPf != null) ? calculatedPf : rawVal;
+        final valStr = effectiveVal != null ? _formatUnitValue(u, effectiveVal) : '';
         final mf = factors[u] ?? 1.0;
 
         if (isMf) {
@@ -533,9 +567,9 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
           rowCells.add(mdVal != null ? mdVal.toStringAsFixed(2) : '');
         } else if (isCum) {
           final diff = diffs[u];
-          final cons = diff != null ? diff * mf : null;
+          final cons = consRow[u] ?? (diff != null ? diff * mf : null);
           rowCells.add(valStr);
-          rowCells.add(diff != null ? diff.toStringAsFixed(2) : '');
+          rowCells.add(diff != null ? _formatUnitValue(u, diff) : '');
           rowCells.add(cons != null ? cons.toStringAsFixed(2) : '');
         } else {
           rowCells.add(valStr);
@@ -687,7 +721,7 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
                     ),
                     onPressed: _selectedReadingIds.isEmpty
                         ? null
-                        : () => _copySelectedRowsForExcel(displayReadings, diffMap),
+                        : () => _copySelectedRowsForExcel(displayReadings, diffMap, consMap),
                   ),
                 ],
               ],
@@ -920,7 +954,14 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
                               bg: headerBg,
                               onTap: () => _copySingleColumn(
                                 '$u Reading',
-                                displayReadings.map((r) => _parseValues(r.readingValues)[u]?.toStringAsFixed(2) ?? '').toList(),
+                                displayReadings.map((r) {
+                                  if (u.toUpperCase() == 'PF') {
+                                    final calcPf = _calculatePfForReading(r, diffMap[r.id] ?? {}, consMap[r.id] ?? {});
+                                    if (calcPf != null) return calcPf.toStringAsFixed(3);
+                                  }
+                                  final v = _parseValues(r.readingValues)[u];
+                                  return v != null ? _formatUnitValue(u, v) : '';
+                                }).toList(),
                               ),
                               tooltip: 'Click to copy all $u Reading values for Excel',
                             ),
@@ -933,7 +974,10 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
                             bg: headerBg,
                             onTap: () => _copySingleColumn(
                               '$u Reading',
-                              displayReadings.map((r) => _parseValues(r.readingValues)[u]?.toStringAsFixed(2) ?? '').toList(),
+                              displayReadings.map((r) {
+                                final v = _parseValues(r.readingValues)[u];
+                                return v != null ? _formatUnitValue(u, v) : '';
+                              }).toList(),
                             ),
                             tooltip: 'Click to copy all $u Reading values for Excel',
                           ),
@@ -943,7 +987,10 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
                             bg: headerBg,
                             onTap: () => _copySingleColumn(
                               '$u Difference',
-                              displayReadings.map((r) => diffMap[r.id]?[u]?.toStringAsFixed(2) ?? '').toList(),
+                              displayReadings.map((r) {
+                                final d = diffMap[r.id]?[u];
+                                return d != null ? _formatUnitValue(u, d) : '';
+                              }).toList(),
                             ),
                             tooltip: 'Click to copy all $u Differences for Excel',
                           ),
@@ -1129,14 +1176,16 @@ class _ReadingsCalculatedTableState extends ConsumerState<ReadingsCalculatedTabl
                               final rawVal = values[u];
 
                               final displayReading = (uUpper == 'PF' && calculatedPf != null)
-                                  ? calculatedPf.toStringAsFixed(2)
-                                  : (values.containsKey(u) ? values[u]!.toStringAsFixed(2) : '—');
+                                  ? calculatedPf.toStringAsFixed(3)
+                                  : (rawVal != null ? _formatUnitValue(u, rawVal, commas: uUpper == 'LTRS') : '—');
 
                               final diff = diffs[u];
                               final mf = factors[u] ?? 1.0;
                               final consumption = consRow[u] ?? (diff != null ? diff * mf : null);
 
-                              final diffStr = diff != null ? diff.toStringAsFixed(2) : '—';
+                              final diffStr = diff != null
+                                  ? _formatUnitValue(u, diff, commas: uUpper == 'LTRS')
+                                  : '—';
                               final consStr = consumption != null
                                   ? NumberFormat('#,##0.##').format(consumption)
                                   : '—';

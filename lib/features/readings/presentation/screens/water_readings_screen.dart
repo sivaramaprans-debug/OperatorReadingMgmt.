@@ -28,14 +28,18 @@ final _waterFilterProvider =
     StateProvider<_WaterFilter>((ref) => const _WaterFilter());
 
 final _waterReadingsProvider =
-    FutureProvider.autoDispose<List<SupabaseReadingWithDetails>>((ref) {
+    FutureProvider.autoDispose<List<SupabaseReadingWithDetails>>((ref) async {
   final filter = ref.watch(_waterFilterProvider);
   final repo   = ref.watch(supabaseReadingsRepoProvider);
+  final devs   = await ref.watch(allDevicesSupabaseProvider.future);
+  final waterIds = devs.where((d) => d.isWater).map((d) => d.id).toList();
+  if (waterIds.isEmpty) return [];
   return repo.search(
     operatorId: filter.operatorId,
+    deviceIds:  waterIds,
     fromDateMs: filter.fromDateMs,
     toDateMs:   filter.toDateMs,
-    limit: 500,
+    limit: 2000,
   ).then((all) => all.where((r) => r.isWater).toList());
 });
 
@@ -378,7 +382,7 @@ class _WaterSheetBody extends ConsumerWidget {
     required Map<String, Map<int, Map<String, double?>>> devDateData,
   }) {
     final dateFmt = DateFormat('dd MMM');
-    final numFmt  = NumberFormat('#,##0.##');
+    final numFmt  = NumberFormat('#,##0.###');
     final headerBg    = Colors.blue.withOpacity(0.12);
     final subHeaderBg = Colors.blue.withOpacity(0.06);
 

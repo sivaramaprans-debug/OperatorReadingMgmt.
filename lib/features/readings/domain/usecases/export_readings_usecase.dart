@@ -550,9 +550,18 @@ class ExportReadingsUseCase {
             final diff = diffs[u];
             final mf = factors[u] ?? 1.0;
             final cons = consRow[u] ?? (diff != null ? diff * mf : null);
+            final uUp = u.toUpperCase();
+            final valStr = val != null
+                ? (uUp == 'PF'
+                    ? val.toStringAsFixed(3)
+                    : (uUp == 'LTRS' ? NumberFormat('#,##0.###').format(val) : val.toStringAsFixed(1)))
+                : '-';
+            final diffStr = diff != null
+                ? (uUp == 'LTRS' ? NumberFormat('#,##0.###').format(diff) : diff.toStringAsFixed(1))
+                : '-';
 
-            row.add(val != null ? val.toStringAsFixed(1) : '-');
-            row.add(diff != null ? diff.toStringAsFixed(1) : '-');
+            row.add(valStr);
+            row.add(diffStr);
             row.add(cons != null ? cons.toStringAsFixed(1) : '-');
           }
           data.add(row);
@@ -1777,7 +1786,7 @@ class ExportReadingsUseCase {
     if (val % 1 == 0) {
       return DoubleCellValue(val);
     }
-    return DoubleCellValue(double.parse(val.toStringAsFixed(2)));
+    return DoubleCellValue(double.parse(val.toStringAsFixed(3)));
   }
 
   void _renderOperatorTable({
