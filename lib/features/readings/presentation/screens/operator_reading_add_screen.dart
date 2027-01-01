@@ -968,7 +968,8 @@ class _OperatorReadingAddScreenState extends ConsumerState<OperatorReadingAddScr
       )) {
         List<SupabaseMeterReplacement> replacements = const [];
         try {
-          replacements = await ref.read(allMeterReplacementsProvider.future);
+          final allReps = await ref.read(allMeterReplacementsProvider.future);
+          replacements = allReps.where((rep) => rep.deviceId == device.id).toList();
         } catch (_) {}
         if (mounted) {
           final waMsg = WhatsAppShareHelper.buildSmsHeatMessage(

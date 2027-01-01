@@ -76,6 +76,8 @@ abstract final class WhatsAppShareHelper {
         ? ReadingCalculationUtils.parseValues(prevReading.readingValues)
         : <String, double>{};
     final prevDateMs = prevReading?.readingDate;
+    final deviceReplacements =
+        replacements.where((r) => r.deviceId == device.id).toList();
 
     double? calcCons(List<String> unitCandidates, String canonicalUnit) {
       final cur = _lookupValue(currentValues, unitCandidates);
@@ -91,7 +93,7 @@ abstract final class WhatsAppShareHelper {
         currentDeviceMf: device.multiplicationFactor,
         dayUnitFactorsJson: device.dayUnitFactors,
         heatUnitFactorsJson: device.heatUnitFactors,
-        replacements: replacements,
+        replacements: deviceReplacements,
       ).consumption;
     }
 

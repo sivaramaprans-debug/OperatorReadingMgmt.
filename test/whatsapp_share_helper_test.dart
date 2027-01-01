@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operator_reading_mgmt/core/utils/whatsapp_share_helper.dart';
 import 'package:operator_reading_mgmt/database/repositories/supabase_devices_repository.dart';
+import 'package:operator_reading_mgmt/database/repositories/supabase_meter_replacement_repository.dart';
 import 'package:operator_reading_mgmt/database/repositories/supabase_readings_repository.dart';
 
 void main() {
@@ -232,6 +233,91 @@ void main() {
       expect(msg, contains('*F/C Unit :* -'));
       expect(msg, contains('*KWH LT Unit :* -'));
       expect(msg, contains('*Power (KW) :* 4,100 kW'));
+    });
+
+    test('ignores meter replacements belonging to other devices for SMS2 MF and PF', () {
+      final sms2 = SupabaseDevice(
+        id: 'dev-sms2',
+        name: 'SMS2',
+        multiplicationFactor: 625.0,
+        matrix: 'KWH,KVAH,KWHLT,KW,MF VOLTAGE,FREQUENCY,PF',
+        dayMatrix: 'KWH,KVAH,KWHLT,PF',
+        requiresHeatDay: true,
+        heatUnitFactors: jsonEncode({
+          'KWH': 625.0,
+          'KVAH': 625.0,
+          'KWHLT': 1000.0,
+          'KW': 1.0,
+          'MF VOLTAGE': 1.0,
+          'FREQUENCY': 1.0,
+          'PF': 1.0,
+        }),
+        dayUnitFactors: '{}',
+        isActive: true,
+        createdAt: 0,
+      );
+
+      final prevDt = DateTime(2027, 1, 1, 8, 35);
+      final prev = SupabaseReading(
+        id: 'r-h6',
+        operatorId: 'op-sms2',
+        deviceId: 'dev-sms2',
+        readingDate: prevDt.toUtc().millisecondsSinceEpoch,
+        readingType: 'heat',
+        heatNumber: '6',
+        readingValues: jsonEncode({
+          'KWH': 602970.0,
+          'KVAH': 644964.0,
+          'KWHLT': 2424.3,
+        }),
+        createdAt: prevDt.toUtc().millisecondsSinceEpoch,
+      );
+
+      final otherDeviceReplacements = [
+        SupabaseMeterReplacement(
+          id: 'rep-cooler',
+          deviceId: 'dev-cooler-dd-2',
+          replacementDate: DateTime(2026, 12, 29, 22, 0).toUtc().millisecondsSinceEpoch,
+          businessDayMs: DateTime(2026, 12, 29).toUtc().millisecondsSinceEpoch,
+          oldMeterFinalValues: jsonEncode({'KWH': 65815.1}),
+          oldMeterFactors: jsonEncode({'KWH': 1.0}),
+          newMeterInitialValues: jsonEncode({'KWH': 0.01}),
+          newMeterFactors: jsonEncode({'KWH': 1.0}),
+          createdAt: 0,
+        ),
+        SupabaseMeterReplacement(
+          id: 'rep-water',
+          deviceId: 'dev-sid-domestic',
+          replacementDate: DateTime(2026, 6, 22, 7, 55).toUtc().millisecondsSinceEpoch,
+          businessDayMs: DateTime(2026, 6, 21).toUtc().millisecondsSinceEpoch,
+          oldMeterFinalValues: jsonEncode({'LTRS': 16370.49}),
+          oldMeterFactors: jsonEncode({'LTRS': 1000.0}),
+          newMeterInitialValues: jsonEncode({'LTRS': 1.783}),
+          newMeterFactors: jsonEncode({'LTRS': 1000.0}),
+          createdAt: 0,
+        ),
+      ];
+
+      final msg = WhatsAppShareHelper.buildSmsHeatMessage(
+        device: sms2,
+        heatNumber: '7',
+        readingDateTime: DateTime(2027, 1, 1, 12, 15),
+        currentValues: const {
+          'KWH': 602988.0,
+          'KVAH': 644983.0,
+          'KWHLT': 2425.1,
+          'KW': 3750.0,
+          'MF VOLTAGE': 2988.0,
+          'FREQUENCY': 420.0,
+          'PF': 0.947,
+        },
+        prevReading: prev,
+        replacements: otherDeviceReplacements,
+      );
+
+      expect(msg, contains('*F/C Unit :* 11,250 kWh'));
+      expect(msg, contains('*KWH LT Unit :* 800 Units'));
+      expect(msg, contains('*PF :* 0.947'));
     });
   });
 }

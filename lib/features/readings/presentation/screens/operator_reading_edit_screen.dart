@@ -332,7 +332,8 @@ class _OperatorReadingEditScreenState extends ConsumerState<OperatorReadingEditS
               heatNumber: normalizedHeat,
               excludeReadingId: widget.readingId,
             );
-            replacements = await ref.read(allMeterReplacementsProvider.future);
+            final allReps = await ref.read(allMeterReplacementsProvider.future);
+            replacements = allReps.where((rep) => rep.deviceId == dev.id).toList();
           } catch (_) {}
           if (mounted) {
             final readingDt = DateTime.fromMillisecondsSinceEpoch(r.readingDate, isUtc: true).toLocal();
